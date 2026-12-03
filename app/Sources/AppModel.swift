@@ -77,6 +77,9 @@ final class AppModel: ObservableObject {
     @Published var authMatchedFinger: String? = nil
     @Published var authPhase: Phase = .idle
 
+    // On-demand Spotlight-style Touch Fill pill (isolated from native PAM / Admin Dialogs)
+    let touchFill = TouchFillController()
+
     private var activeCall: DaemonCall?
     private var watcher: DaemonCall?
 
@@ -85,6 +88,7 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(true, forKey: "keepInMenuBar")
         }
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
+        touchFill.appModel = self
         refresh(checkIntegrations: true)
         startWatching()
     }
@@ -132,6 +136,7 @@ final class AppModel: ObservableObject {
         sudoEnabled = (try? String(contentsOfFile: "/etc/pam.d/sudo_local", encoding: .utf8))?
             .contains("pam_yogafp.so") ?? false
         loginItemEnabled = SMAppService.mainApp.status == .enabled
+        touchFill.refreshStatus()
 
         if checkIntegrations {
             DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -212,6 +217,7 @@ final class AppModel: ObservableObject {
         guard let svc = ev["auth"] as? String else { return }
         switch kind {
         case "auth_start":
+            if touchFill.phase != .idle { touchFill.cancel() }
             authService = svc
             authMatchedFinger = nil
             authPhase = .working
@@ -260,6 +266,7 @@ final class AppModel: ObservableObject {
 
     func runInlineTest() {
         guard online && sensorReady && enrolled else { return }
+        if touchFill.phase != .idle { touchFill.cancel() }
         cancelOperation()
         testPhase = .working
         testMatchedFinger = nil
@@ -305,6 +312,7 @@ final class AppModel: ObservableObject {
     // MARK: - Sheet Fingerprint Management
 
     private func beginOp(_ title: String, initialMessage: String = "Keep your finger off the sensor") {
+        if touchFill.phase != .idle { touchFill.cancel() }
         cancelOperation()
         opTitle = title
         opMessage = initialMessage
@@ -565,6 +573,7 @@ final class AppModel: ObservableObject {
         Password Policy: \(passwordRemainingText)
         sudo PAM: \(sudoEnabled ? "enabled" : "disabled")
         Admin Dialogs: \(adminEnabled ? "enabled" : "disabled")
+        Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (saved: \(touchFill.hasSavedPassword), accessibility: \(touchFill.accessibilityGranted))
         Login Item: \(loginItemEnabled ? "enabled" : "disabled")
         """
         NSPasteboard.general.clearContents()

@@ -430,6 +430,14 @@ struct IntegrationsPane: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
+                // On-demand Spotlight-style Touch Fill pill
+                TouchFillCard(
+                    touchFill: model.touchFill,
+                    enrolled: model.enrolled,
+                    online: model.online,
+                    sensorReady: model.sensorReady
+                )
+
                 // Recognition Sensitivity card
                 VStack(alignment: .leading, spacing: 12) {
                     Label("Recognition Sensitivity", systemImage: "slider.horizontal.3")
@@ -491,6 +499,135 @@ struct IntegrationsPane: View {
         draftMethod = model.method
         draftThreshold = Double(model.threshold)
         syncedConfig = true
+    }
+}
+
+struct TouchFillCard: View {
+    @ObservedObject var touchFill: TouchFillController
+    let enrolled: Bool
+    let online: Bool
+    let sensorReady: Bool
+
+    @State private var showingPasswordSheet = false
+    @State private var draftPassword = ""
+    @State private var saveError = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Touch Fill Anywhere", systemImage: "sparkles.rectangle.stack")
+                    .font(.headline)
+                Text("⌃⌥Space")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+                Spacer()
+                Toggle("Enable Touch Fill", isOn: $touchFill.enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .disabled(!touchFill.hasSavedPassword || !enrolled)
+            }
+
+            Text("Press ⌃⌥Space in any browser, VPN, Electron, or standard app password field to open a Spotlight-style pill, touch the sensor, and auto-paste — zero background polling. Native Terminal sudo and Admin Dialogs stay completely independent.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Button(touchFill.hasSavedPassword ? "Update Password…" : "Save Password…") {
+                    draftPassword = ""
+                    saveError = false
+                    showingPasswordSheet = true
+                }
+                if touchFill.hasSavedPassword {
+                    Button("Try Pill") {
+                        touchFill.trigger()
+                    }
+                    .disabled(!touchFill.enabled || !online || !sensorReady || !enrolled)
+                    Button("Remove", role: .destructive) {
+                        touchFill.removePassword()
+                    }
+                }
+            }
+
+            if touchFill.hasSavedPassword {
+                Divider()
+                Toggle("Press Return automatically after pasting", isOn: $touchFill.autoReturn)
+                    .font(.subheadline)
+                    .toggleStyle(.checkbox)
+
+                HStack(spacing: 8) {
+                    Image(systemName: touchFill.accessibilityGranted ? "checkmark.circle.fill" : "exclamationmark.circle")
+                        .foregroundStyle(touchFill.accessibilityGranted ? .green : .orange)
+                    Text(touchFill.accessibilityGranted
+                         ? "Auto-paste ready · restores your previous clipboard automatically"
+                         : "Copy-only mode (⌘V) · grant Accessibility to auto-paste directly")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !touchFill.accessibilityGranted {
+                        Button("Enable Auto-Paste…") {
+                            TouchFillPaster.requestAccessibility()
+                        }
+                        .controlSize(.small)
+                        Button("Check") {
+                            touchFill.refreshStatus()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Text("Stored only in your encrypted macOS Login Keychain. Apple Passwords & Secure Input lock screens forbid paste and synthetic typing under full SIP.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .onAppear { touchFill.refreshStatus() }
+        .sheet(isPresented: $showingPasswordSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(touchFill.hasSavedPassword ? "Update Touch Fill Password" : "Save Touch Fill Password")
+                    .font(.title3.bold())
+                Text("Saved locally in your encrypted macOS Login Keychain (`WhenUnlockedThisDeviceOnly`). Only read after your fingerprint matches.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                SecureField("Password", text: $draftPassword)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { saveDraft() }
+                if saveError {
+                    Text("Could not save to Login Keychain. Please try again.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") {
+                        draftPassword = ""
+                        showingPasswordSheet = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Button("Save") { saveDraft() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(draftPassword.isEmpty)
+                }
+            }
+            .padding(22)
+            .frame(width: 360)
+        }
+    }
+
+    private func saveDraft() {
+        guard !draftPassword.isEmpty else { return }
+        if touchFill.savePassword(draftPassword) {
+            draftPassword = ""
+            saveError = false
+            showingPasswordSheet = false
+        } else {
+            saveError = true
+        }
     }
 }
 

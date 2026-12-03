@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct CompanionMenuView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var touchFill: TouchFillController
 
     var body: some View {
         Text("YogaFP · \(model.statusLine)")
@@ -82,6 +83,12 @@ struct CompanionMenuView: View {
         Button("Open YogaFP…") {
             MainWindowController.shared.open(model: model)
         }
+        Button("Touch Fill (⌃⌥Space)") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                touchFill.trigger()
+            }
+        }
+        .disabled(!touchFill.enabled || !touchFill.hasSavedPassword || !model.online || !model.sensorReady || !model.enrolled)
         Button("Test Fingerprint") {
             model.selectedSection = .overview
             MainWindowController.shared.open(model: model)
@@ -104,7 +111,7 @@ struct YogaFPApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            CompanionMenuView(model: model)
+            CompanionMenuView(model: model, touchFill: model.touchFill)
         } label: {
             Image(systemName: model.menuBarSymbol)
                 .onAppear {
