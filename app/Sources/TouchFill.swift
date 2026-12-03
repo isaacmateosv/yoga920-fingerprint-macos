@@ -203,6 +203,45 @@ final class GlobalHotKey {
 
 // MARK: - Touch Fill State & Spotlight-Style Floating Glass Pill
 
+enum TouchFillShortcut: String, CaseIterable, Identifiable {
+    case optionSpace = "opt_space"
+    case cmdBackslash = "cmd_backslash"
+    case ctrlOptionSpace = "ctrl_opt_space"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .optionSpace:     return "⌥Space"
+        case .cmdBackslash:    return "⌘\\"
+        case .ctrlOptionSpace: return "⌃⌥Space"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .optionSpace:     return "⌥Space (Alt + Space)"
+        case .cmdBackslash:    return "⌘\\ (Win + \\, near sensor)"
+        case .ctrlOptionSpace: return "⌃⌥Space (Ctrl + Alt + Space)"
+        }
+    }
+
+    var keyCode: UInt32 {
+        switch self {
+        case .cmdBackslash: return UInt32(kVK_ANSI_Backslash)
+        default:            return UInt32(kVK_Space)
+        }
+    }
+
+    var modifiers: UInt32 {
+        switch self {
+        case .optionSpace:     return UInt32(optionKey)
+        case .cmdBackslash:    return UInt32(cmdKey)
+        case .ctrlOptionSpace: return UInt32(controlKey | optionKey)
+        }
+    }
+}
+
 enum TouchFillPhase: Equatable {
     case idle
     case armed
@@ -222,6 +261,13 @@ final class TouchFillController: ObservableObject {
     }
     @Published var autoReturn: Bool {
         didSet { UserDefaults.standard.set(autoReturn, forKey: "touchFillAutoReturn") }
+    }
+    @Published var shortcut: TouchFillShortcut {
+        didSet {
+            UserDefaults.standard.set(shortcut.rawValue, forKey: "touchFillShortcut")
+            hotKey = nil
+            syncHotKey()
+        }
     }
     @Published var hasSavedPassword: Bool = false
     @Published var accessibilityGranted: Bool = false
@@ -243,6 +289,9 @@ final class TouchFillController: ObservableObject {
     init() {
         self.enabled = UserDefaults.standard.bool(forKey: "touchFillEnabled")
         self.autoReturn = UserDefaults.standard.bool(forKey: "touchFillAutoReturn")
+        let savedShortcut = UserDefaults.standard.string(forKey: "touchFillShortcut")
+            .flatMap(TouchFillShortcut.init(rawValue:)) ?? .optionSpace
+        self.shortcut = savedShortcut
         refreshStatus()
         syncHotKey()
     }
@@ -272,7 +321,7 @@ final class TouchFillController: ObservableObject {
     private func syncHotKey() {
         if enabled && hasSavedPassword {
             if hotKey == nil {
-                hotKey = GlobalHotKey { [weak self] in
+                hotKey = GlobalHotKey(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
                     Task { @MainActor in self?.toggle() }
                 }
             }
@@ -375,7 +424,7 @@ final class TouchFillController: ObservableObject {
             } else {
                 let reason = r["reason"] as? String
                 let msg = (r["error"] as? String) ?? (reason == "timeout" ? "Timed out" : "Not recognized")
-                self.showTransient(.failed, title: msg, subtitle: "Press ⌃⌥Space to retry", delay: 1.2)
+                self.showTransient(.failed, title: msg, subtitle: "Press \(self.shortcut.label) to retry", delay: 1.2)
             }
         }
     }

@@ -12,9 +12,9 @@
  *   - Match -> PAM_SUCCESS. No match / timeout -> PAM_AUTH_ERR ("sufficient" then continues to password).
  *
  * Module options:  tries=N (1-5, default 3)   timeout=S (2-30 s per try, default 10)   screensaver   debug
- *   screensaver: only invoke the sensor when PAM_AUTHTOK is empty or a single Space (" "), so
- *                typing a real password on the macOS Lock Screen skips fingerprint in 0 ms while
- *                still crediting the password in pam_sm_setcred. Suppresses PAM_TEXT_INFO prompts.
+ *   screensaver: only invoke the sensor when PAM_AUTHTOK is empty or a single character (e.g. '.' or
+ *                Space + Return), so typing a real password (>= 2 chars) on the macOS Lock Screen skips
+ *                fingerprint in 0 ms while still crediting it in pam_sm_setcred. Suppresses PAM_TEXT_INFO.
  */
 #define PAM_SM_AUTH
 #include <security/pam_appl.h>
@@ -125,7 +125,7 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     if (screensaver) {
         const char *tok = NULL;
         if (pam_get_item(pamh, PAM_AUTHTOK, (const void **)&tok) == PAM_SUCCESS &&
-            tok && tok[0] != '\0' && !(tok[0] == ' ' && tok[1] == '\0')) {
+            tok && tok[0] != '\0' && tok[1] != '\0') {
             if (debug) syslog(LOG_AUTH | LOG_DEBUG, "pam_yogafp: screensaver password supplied, skipping");
             return PAM_IGNORE;
         }

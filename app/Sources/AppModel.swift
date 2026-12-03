@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     // System integration state
     @Published var sudoEnabled = false
     @Published var lockScreenEnabled = false
+    @Published var lockScreenWanted: Bool {
+        didSet { UserDefaults.standard.set(lockScreenWanted, forKey: "lockScreenWanted") }
+    }
     @Published var adminEnabled = false
     @Published var loginItemEnabled = false
     @Published var keepInMenuBar: Bool {
@@ -89,6 +92,7 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(true, forKey: "keepInMenuBar")
         }
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
+        self.lockScreenWanted = UserDefaults.standard.bool(forKey: "lockScreenWanted")
         touchFill.appModel = self
         refresh(checkIntegrations: true)
         startWatching()
@@ -131,6 +135,10 @@ final class AppModel: ObservableObject {
         return "\(mins)m remaining before password refresh"
     }
 
+    var lockScreenNeedsRestore: Bool { lockScreenWanted && !lockScreenEnabled && enrolled }
+
+    func dismissLockScreenRestore() { lockScreenWanted = false }
+
     // MARK: - Refresh (event-driven, zero polling)
 
     func refresh(checkIntegrations: Bool = false) {
@@ -138,6 +146,9 @@ final class AppModel: ObservableObject {
             .contains("pam_yogafp.so") ?? false
         lockScreenEnabled = ["/etc/pam.d/screensaver", "/etc/pam.d/screensaver_new"].contains { path in
             (try? String(contentsOfFile: path, encoding: .utf8))?.contains("pam_yogafp.so") ?? false
+        }
+        if lockScreenEnabled && !lockScreenWanted {
+            lockScreenWanted = true
         }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         touchFill.refreshStatus()
@@ -491,6 +502,7 @@ final class AppModel: ObservableObject {
     }
 
     func sudoInTerminal(_ action: String) {
+        if action == "disable-lockscreen" { lockScreenWanted = false }
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("YogaFP")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let f = dir.appendingPathComponent("\(action).command")

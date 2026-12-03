@@ -417,6 +417,24 @@ def run():
     dd2 = cp2.wait_finger(5, fast=True)
     check('quick tap captured on fast verify path', dd2 is not None and np.std(dd2) / np.std(qt.fp) > 0.90)
 
+    # Lock Screen instant resting-finger capture: finger already resting on sensor when Space+Return is pressed
+    ref_file = os.path.join(tmp, 'resting-ref.npy')
+    class Resting(FakeSensor):
+        def __init__(self):
+            super().__init__(); self.k = 0
+            yy, xx = np.mgrid[0:112, 0:112]; self.fp = (40 * np.sin(xx / 3.0 + yy / 7.0)).astype(np.float32)
+            np.save(ref_file, self.base.astype(np.float32))
+        def grab(self):
+            self.k += 1
+            return self.base + self.fp + self.rng.normal(0, 2, (112, 112)).astype(np.float32)
+    rst = Resting(); ev_rst = []
+    cp3 = core.Capture(rst, ev_rst.append, ref_path=ref_file)
+    cp3.take_blank(allow_resting=True)
+    dd3 = cp3.wait_finger(5, fast=True)
+    check('Lock Screen allow_resting captures resting finger in 2 grabs without lift',
+          dd3 is not None and rst.k == 2 and not any(e.get('event') == 'lift' for e in ev_rst)
+          and np.std(dd3) / np.std(rst.fp) > 0.90)
+
     store.delete_key()
     print('\n%d/%d passed' % (sum(ok for _, ok in results), len(results)))
     return all(ok for _, ok in results)

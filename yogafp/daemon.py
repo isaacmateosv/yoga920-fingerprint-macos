@@ -298,7 +298,7 @@ class Daemon:
             except Exception as e:
                 log.warning('template adaptation skipped: %s', e)
 
-    def do_verify(self, uid, cap, tries, timeout, learn=True):
+    def do_verify(self, uid, cap, tries, timeout, learn=True, allow_resting=False):
         block = self.policy_block(uid)
         if block:
             log.info('verify uid=%d refused: %s', uid, block)
@@ -307,7 +307,7 @@ class Daemon:
             raise core.FPError('too many failed attempts; try again in a minute')
         samples, labels, _, pre_rs = self.load_meta_cached(uid)
         thr, method = self.threshold(), self.method()
-        cap.take_blank()
+        cap.take_blank(allow_resting=allow_resting)
         for i in range(tries):
             cap.emit({'event': 'place', 'msg': 'Touch the fingerprint sensor', 'try': i + 1, 'of': tries})
             ft = cap.probe(timeout)
@@ -538,7 +538,8 @@ class Daemon:
                 result = 'error'
                 matched = None
                 try:
-                    ok, why, matched = self.do_verify(uid, cap2, tries, tmo)
+                    ok, why, matched = self.do_verify(uid, cap2, tries, tmo,
+                                                      allow_resting=(service in ('screensaver', 'screensaver_new')))
                     result = 'match' if ok else why
                     self.record_history(uid, service, result, matched)
                     if ok:

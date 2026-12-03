@@ -83,7 +83,7 @@ struct CompanionMenuView: View {
         Button("Open YogaFP…") {
             MainWindowController.shared.open(model: model)
         }
-        Button("Touch Fill (⌃⌥Space)") {
+        Button("Touch Fill (\(touchFill.shortcut.label))") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                 touchFill.trigger()
             }

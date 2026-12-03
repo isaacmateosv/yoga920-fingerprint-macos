@@ -97,6 +97,10 @@ struct OverviewPane: View {
                 .padding(18)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
 
+                if model.lockScreenNeedsRestore {
+                    LockScreenRestoreBanner(model: model)
+                }
+
                 // Embedded live sensor test pad
                 LiveTouchPad(model: model)
 
@@ -133,7 +137,7 @@ struct OverviewPane: View {
                     Divider()
                     QuickToggleRow(
                         title: "Use Fingerprint on macOS Lock Screen",
-                        subtitle: model.lockScreenEnabled ? "Active — press Space + Return (or Return) and touch sensor" : "Off — keeps native Lock Screen UI (not cold boot)",
+                        subtitle: model.lockScreenEnabled ? "Active — rest finger + tap Space & Return (~0.35 s)" : "Off — keeps native Lock Screen UI (not cold boot)",
                         isOn: model.lockScreenEnabled,
                         disabled: !model.enrolled || model.setupBusy
                     ) {
@@ -196,6 +200,39 @@ struct QuickToggleRow: View {
             Button(isOn ? "Turn Off" : "Turn On", action: action)
                 .disabled(disabled)
         }
+    }
+}
+
+struct LockScreenRestoreBanner: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.clockwise.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Lock Screen fingerprint was reset by macOS")
+                    .font(.subheadline.weight(.semibold))
+                Text("macOS updates overwrite /etc/pam.d/screensaver*. Click Restore to re-enable it in ~2 seconds.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Restore…") {
+                model.sudoInTerminal("enable-lockscreen")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(model.setupBusy)
+            Button("Dismiss") {
+                model.dismissLockScreenRestore()
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
     }
 }
 
@@ -419,6 +456,10 @@ struct IntegrationsPane: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
+                if model.lockScreenNeedsRestore {
+                    LockScreenRestoreBanner(model: model)
+                }
+
                 // Lock Screen card
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -430,7 +471,7 @@ struct IntegrationsPane: View {
                         }
                         .disabled(!model.enrolled || model.setupBusy)
                     }
-                    Text("Keeps Apple's native Lock Screen UI. Wake your Mac, press Space + Return (or Return), and touch the sensor. Typing your real password skips fingerprint immediately in 0 ms and refreshes your 48-hour Touch ID window. Cold boot login remains password-only; re-enable after macOS updates.")
+                    Text("Keeps Apple's native Lock Screen UI. Rest your finger on the sensor and tap any single key + Return (e.g. . + Return or Space + Return) for instant ~0.35 s unlock. Typing your real password skips fingerprint in 0 ms and refreshes your 48-hour Touch ID window. Cold boot remains password-only; YogaFP alerts you if a macOS update ever resets it.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(16)
@@ -543,7 +584,7 @@ struct TouchFillCard: View {
             HStack(spacing: 8) {
                 Label("Touch Fill Anywhere", systemImage: "sparkles.rectangle.stack")
                     .font(.headline)
-                Text("⌃⌥Space")
+                Text(touchFill.shortcut.label)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
@@ -556,7 +597,7 @@ struct TouchFillCard: View {
                     .disabled(!touchFill.hasSavedPassword || !enrolled)
             }
 
-            Text("Press ⌃⌥Space in any browser, VPN, Electron, or standard app password field to open a Spotlight-style pill, touch the sensor, and auto-paste — zero background polling. Native Terminal sudo and Admin Dialogs stay completely independent.")
+            Text("Press \(touchFill.shortcut.label) in any browser, VPN, Electron, or standard app password field to open a Spotlight-style pill, touch the sensor, and auto-paste — zero background polling. Native Terminal sudo and Admin Dialogs stay completely independent.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -575,6 +616,14 @@ struct TouchFillCard: View {
                         touchFill.removePassword()
                     }
                 }
+                Spacer()
+                Picker("Shortcut", selection: $touchFill.shortcut) {
+                    ForEach(TouchFillShortcut.allCases) { s in
+                        Text(s.description).tag(s)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 195)
             }
 
             if touchFill.hasSavedPassword {
