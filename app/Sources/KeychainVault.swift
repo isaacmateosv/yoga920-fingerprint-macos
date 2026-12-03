@@ -5,6 +5,31 @@ import AppKit
 
 enum KeychainVault {
     static let service = "com.yogafp.vault"
+    static let unlockAccount = "MacLoginUnlock"
+
+    static func hasUnlockSecret() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: unlockAccount,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess
+    }
+
+    static func saveUnlockSecret(_ secret: String) -> Bool {
+        save(label: unlockAccount, secret: secret)
+    }
+
+    static func loadUnlockSecret() -> String? {
+        load(label: unlockAccount)
+    }
+
+    static func deleteUnlockSecret() -> Bool {
+        delete(label: unlockAccount)
+    }
 
     static func listLabels() -> [String] {
         let query: [String: Any] = [
@@ -28,7 +53,7 @@ enum KeychainVault {
         ]
         SecItemDelete(base as CFDictionary)
         var add = base
-        add[kSecAttrLabel as String] = "YogaFP Vault: \(label)"
+        add[kSecAttrLabel as String] = "YogaFP: \(label)"
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
@@ -57,8 +82,8 @@ enum KeychainVault {
         return SecItemDelete(query as CFDictionary) == errSecSuccess
     }
 
-    /// Copies a secret using concealed/transient pasteboard markers and wipes it after 15 seconds.
-    static func copyConcealed(_ secret: String, clearAfterSeconds: TimeInterval = 15) {
+    /// Copies a secret using concealed/transient pasteboard markers and wipes it after clearAfterSeconds.
+    static func copyConcealed(_ secret: String, clearAfterSeconds: TimeInterval = 10) {
         let pb = NSPasteboard.general
         pb.clearContents()
         let item = NSPasteboardItem()

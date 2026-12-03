@@ -88,13 +88,11 @@ struct CompanionMenuView: View {
             model.runInlineTest()
         }
         .disabled(!model.online || !model.sensorReady || !model.enrolled)
-        if !model.vaultLabels.isEmpty {
-            Menu("Quick Vault (Touch to Copy)") {
-                ForEach(model.vaultLabels, id: \.self) { label in
-                    Button(label) { model.touchToCopyVaultSecret(label: label) }
-                }
+        if model.hasUnlockSecret {
+            Button("Unlock Password (Touch · ⌃⌥⌘F)") {
+                model.armAutoAssist(appName: "Unlock", manualTrigger: true)
             }
-            .disabled(!model.online || !model.sensorReady || !model.enrolled || model.vaultBusy)
+            .disabled(!model.online || !model.sensorReady || !model.enrolled)
         }
         Divider()
         Button("Refresh Status") { model.refresh(checkIntegrations: true) }

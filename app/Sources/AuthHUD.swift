@@ -1,9 +1,19 @@
-// AuthHUD.swift — Non-activating floating Touch ID HUD during live sudo/PAM prompts.
+// AuthHUD.swift — Non-activating floating Touch ID HUD for sudo/PAM and hands-free Passwords Auto-Assist.
 import SwiftUI
 import AppKit
 
 struct AuthPanelView: View {
     @ObservedObject var model: AppModel
+
+    private var titleText: String {
+        if model.authIsAutoAssist {
+            return "Unlock \(model.authService ?? "Passwords")"
+        }
+        if model.authService == "admin" {
+            return "Administrator Authentication"
+        }
+        return "\(model.authService ?? "sudo") requires your fingerprint"
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -14,19 +24,22 @@ struct AuthPanelView: View {
                 .symbolEffect(.pulse, isActive: model.authPhase == .working)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.authService == "admin" ? "Administrator Authentication" : "\(model.authService ?? "sudo") requires your fingerprint")
+                Text(titleText)
                     .font(.headline)
                     .lineLimit(1)
                 Text(model.authMessage)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 10)
 
             if model.authPhase == .working {
-                Button("Use Password") { model.usePassword() }
-                    .keyboardShortcut(.cancelAction)
+                Button(model.authIsAutoAssist ? "Cancel" : "Use Password") {
+                    model.cancelCurrentHUD()
+                }
+                .keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)
