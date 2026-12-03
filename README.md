@@ -1,14 +1,10 @@
 # Lenovo Yoga 920 fingerprint on macOS — Synaptics/Validity 06cb:0081
 
-**yoga-fp**: fingerprint authentication for `sudo` on macOS (Hackintosh) with the Synaptics/Validity **06cb:0081**
-sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
+**yoga-fp (v0.4.0)**: native macOS fingerprint authentication for `sudo`, **14 macOS admin dialogs**, and a **Login Keychain–backed Quick Vault / `yogafp-askpass` helper** on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
 
-Includes a root daemon, a PAM module for `sudo` (with a "touch the sensor / use password" panel), a menu bar app
-with guided enrollment, and a one-command installer. Built on a patched
-[python-validity](https://github.com/uunicorn/python-validity) plus a host-side matcher, because this sensor's 2016
-firmware cannot match fingerprints on-chip.
+Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a live Touch ID HUD), an `AuthorizationPlugin` (`YogaFPAuth.bundle`) covering installers, App Store, app helpers, Keychain Access, and System Settings, a **regular native macOS app** (`YogaFP.app`) with an optional menu-bar companion, and a one-command installer. Built on a patched [python-validity](https://github.com/uunicorn/python-validity) plus a host-side RootSIFT + orientation-checked RANSAC matcher, because this sensor's 2016 firmware cannot match fingerprints on-chip.
 
-> Status: working on the author's Lenovo Yoga 920 Hackintosh (macOS 26.7.3, OpenCore). Treat it as beta.
+> Status: daily-driver tested on the author's Lenovo Yoga 920 Hackintosh (macOS Tahoe 26.7.3, OpenCore, full SIP).
 > Your password always remains a fallback. Not affiliated with Lenovo, Synaptics or Apple.
 
 ## How it works
@@ -16,20 +12,18 @@ firmware cannot match fingerprints on-chip.
 ```
  sensor (USB, TLS-paired to this Mac)
    │  raw frames, in memory only
- yogafpd  (root LaunchDaemon)  ── encrypted templates  /Library/Application Support/yoga-fp  (root, 0700)
-   │  UNIX socket, caller identified by the kernel        key: System keychain
-   ├── pam_yogafp.so  → sudo (via /etc/pam.d/sudo_local)
-   ├── YogaFPAuth.bundle → admin dialogs (authorization plugin, optional)
-   ├── yogafp CLI
-   └── YogaFP menu bar app (status, enrollment, sudo prompt panel)
+ yogafpd  (root LaunchDaemon, event-driven)  ── encrypted templates  /Library/Application Support/yoga-fp  (root, 0700)
+   │  UNIX socket (LOCAL_PEERCRED)              key: System keychain
+   ├── pam_yogafp.so      → sudo (via /etc/pam.d/sudo_local)
+   ├── YogaFPAuth.bundle  → 14 macOS admin dialogs (App Store, Installers, helpers, System Settings, Keychain)
+   ├── yogafp / yogafp-askpass CLI (SSH_ASKPASS / SUDO_ASKPASS backed by macOS Login Keychain)
+   └── YogaFP.app         → regular native Touch ID–style macOS app + menu bar companion & Quick Vault
 ```
 
 * **Pairing / firmware:** the sensor is formatted with the 0090 partition layout (ROM 6.7 b164 has no signed
   partition tables, python-validity PR #294), paired over TLS with a key bound to this Mac's model and serial,
   and loaded with Lenovo's `6_07f_Lenovo.xpfwext`.
-* **Matching:** SIFT keypoints on the 112×112 image, RANSAC-consistent match count against 31 guided partial
-  touches (7 regions + 2 rotations), plus up to 40 areas learned automatically from certain matches.
-  Default threshold 12 (10 until 0.2.1; other fingers reached 9, so 12 keeps a margin).
+* **Matching (v0.4.0):** RootSIFT (`L1` + `sqrt`) descriptors on the 112×112 image, orientation-consistent RANSAC (±30° ridge-angle check), MRU-ordered early-exit + 3-sample consensus against 31 guided partial touches (7 regions + 2 rotations) plus up to 40 adaptively learned poses, fast 1-frame blank check against `blank-ref.npy`, and anti-lift frame guard. Default threshold 12 (works with existing enrolled templates, no re-enrollment needed).
 
 ### Matcher evaluation
 
