@@ -340,7 +340,8 @@ class Daemon:
             cap.emit({'event': 'nomatch', 'msg': 'Not recognized - try again'})
             if self.rate_limited(uid) or uid in self.password_required:
                 return False, 'locked', None
-            cap.wait_lift()
+            if i + 1 < tries:
+                cap.wait_lift(timeout=min(15, timeout))
         return False, 'nomatch', None
 
     # ------------------------------------------------------------ request handling
