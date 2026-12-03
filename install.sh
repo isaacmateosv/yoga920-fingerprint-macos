@@ -235,6 +235,8 @@ EOF
   pkill -x YogaFP 2>/dev/null || true
   if [[ -d "$PB/YogaFP.app" ]]; then
     rm -rf "$APP"; ditto "$PB/YogaFP.app" "$APP"; say "Menu bar app: $APP"
+  elif [[ -d "$HERE/app/build/YogaFP.app" ]] && [[ -z "$(find "$HERE/app/Sources" -newer "$HERE/app/build/YogaFP.app/Contents/MacOS/YogaFP" 2>/dev/null)" ]]; then
+    rm -rf "$APP"; ditto "$HERE/app/build/YogaFP.app" "$APP"; say "Menu bar app: $APP (reused local build)"
   elif command -v swiftc >/dev/null; then
     say "Menu bar app: $APP"
     local abuild; abuild="$(mktemp -d)"; cp -R "$HERE/app/Sources" "$HERE/app/build.sh" "$HERE/app/make_icon.swift" "$abuild/"

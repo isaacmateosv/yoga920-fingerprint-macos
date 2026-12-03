@@ -222,7 +222,13 @@ final class AppModel: ObservableObject {
         let w = DaemonCall()
         watcher = w
         w.start(["op": "watch"], onEvent: { [weak self] ev in self?.handleWatchEvent(ev) }) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self?.startWatching() }
+            guard let self else { return }
+            if !self.authIsAutoAssist && self.authPhase != .idle {
+                AuthPanel.hide()
+                self.authService = nil
+                self.authPhase = .idle
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startWatching() }
         }
     }
 

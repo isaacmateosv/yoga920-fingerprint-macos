@@ -16,7 +16,7 @@ Authorization (caller identity comes from the kernel via LOCAL_PEERCRED, never f
                               (cancel only ever denies; it can never approve)
 Failed verifies are rate limited per uid.
 """
-import os, re, sys, json, time, socket, struct, threading, logging, signal
+import os, re, sys, json, time, select, socket, struct, threading, logging, signal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))                                  # yogafp package
@@ -655,27 +655,30 @@ class Daemon:
         caller = peer_uid(conn)
         pid = peer_pid(conn)
         closed = {'v': False}
+        write_lock = threading.Lock()
         f = conn.makefile('rwb', buffering=0)
 
         def emit(obj):
-            try:
-                f.write((json.dumps(obj) + '\n').encode())
-            except OSError:
-                closed['v'] = True
+            if closed['v']:
+                return
+            payload = (json.dumps(obj) + '\n').encode()
+            with write_lock:
+                try:
+                    conn.sendall(payload)
+                except OSError:
+                    closed['v'] = True
 
         def cancelled():
             if closed['v']:
                 return True
             try:
-                conn.setblocking(False)
-                try:
-                    d = conn.recv(1, socket.MSG_PEEK)
+                r, _, _ = select.select([conn], [], [], 0)
+                if r:
+                    d = conn.recv(1, socket.MSG_PEEK | getattr(socket, 'MSG_DONTWAIT', 0))
                     if d == b'':
                         closed['v'] = True
-                except BlockingIOError:
-                    pass
-                finally:
-                    conn.setblocking(True)
+            except BlockingIOError:
+                pass
             except OSError:
                 closed['v'] = True
             return closed['v']
