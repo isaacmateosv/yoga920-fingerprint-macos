@@ -226,7 +226,7 @@ EOF
     rm -rf "$APP"; ditto "$PB/YogaFP.app" "$APP"; say "Menu bar app: $APP"
   elif command -v swiftc >/dev/null; then
     say "Menu bar app: $APP"
-    local abuild; abuild="$(mktemp -d)"; cp "$HERE/app/YogaFP.swift" "$HERE/app/build.sh" "$HERE/app/make_icon.swift" "$abuild/"
+    local abuild; abuild="$(mktemp -d)"; cp -R "$HERE/app/Sources" "$HERE/app/build.sh" "$HERE/app/make_icon.swift" "$abuild/"
     if bash "$abuild/build.sh" >/dev/null 2>&1; then
       rm -rf "$APP"; cp -R "$abuild/build/YogaFP.app" "$APP"
     else

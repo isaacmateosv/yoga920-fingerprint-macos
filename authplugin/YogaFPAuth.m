@@ -78,6 +78,17 @@ static NSString *hint_string(Mech *m, const char *key) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\0"]];
 }
 
+static NSString *requesting_app_bundle_path(Mech *m) {
+    NSString *p = hint_string(m, "client-path");
+    if (!p.length) return nil;
+    NSMutableArray *acc = [NSMutableArray array];
+    for (NSString *c in p.pathComponents) {
+        [acc addObject:c];
+        if ([c hasSuffix:@".app"]) return [NSString pathWithComponents:acc];
+    }
+    return nil;
+}
+
 static NSString *requesting_app(Mech *m) {
     NSString *p = hint_string(m, "client-path");
     if (!p.length) return @"An application";
@@ -272,8 +283,9 @@ static int next_attempt(AuthorizationEngineRef engine) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.finished) return;
             if ([done[@"ok"] boolValue] && [done[@"match"] boolValue]) {
+                NSString *finger = [done[@"finger"] isKindOfClass:[NSString class]] ? done[@"finger"] : nil;
                 logline(@"dialog: fingerprint matched; handing the nonce to the root step");
-                [self setStatus:@"Recognized" ok:YES];
+                [self setStatus:(finger.length ? [NSString stringWithFormat:@"Recognized · %@", finger] : @"Recognized") ok:YES];
                 ctx_set(self.mech, CTX_METHOD, @"fingerprint", 0);
                 ctx_set(self.mech, CTX_NONCE, self.nonce, 0);
                 ctx_set(self.mech, kAuthorizationEnvironmentUsername, self.selfUser, kAuthorizationContextFlagExtractable);
@@ -302,11 +314,31 @@ static int next_attempt(AuthorizationEngineRef engine) {
     w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
     NSView *v = w.contentView;
 
-    self.icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"touchid" accessibilityDescription:@"Fingerprint"]];
-    self.icon.frame = NSMakeRect(20, 198, 52, 52);
-    self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:40 weight:NSFontWeightRegular];
-    self.icon.contentTintColor = NSColor.controlAccentColor;
-    [v addSubview:self.icon];
+    NSString *appBundle = requesting_app_bundle_path(m);
+    if (appBundle.length) {
+        NSImageView *appIcon = [NSImageView imageViewWithImage:[NSWorkspace.sharedWorkspace iconForFile:appBundle]];
+        appIcon.frame = NSMakeRect(18, 198, 52, 52);
+        appIcon.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [v addSubview:appIcon];
+
+        NSView *badgeBg = [[NSView alloc] initWithFrame:NSMakeRect(48, 192, 26, 26)];
+        badgeBg.wantsLayer = YES;
+        badgeBg.layer.cornerRadius = 13;
+        badgeBg.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+        [v addSubview:badgeBg];
+
+        self.icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"touchid" accessibilityDescription:@"Fingerprint"]];
+        self.icon.frame = NSMakeRect(50, 194, 22, 22);
+        self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
+        self.icon.contentTintColor = NSColor.controlAccentColor;
+        [v addSubview:self.icon];
+    } else {
+        self.icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"touchid" accessibilityDescription:@"Fingerprint"]];
+        self.icon.frame = NSMakeRect(20, 198, 52, 52);
+        self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:40 weight:NSFontWeightRegular];
+        self.icon.contentTintColor = NSColor.controlAccentColor;
+        [v addSubview:self.icon];
+    }
 
     NSTextField *title = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:@"%@ wants to make changes.", requesting_app(m)]];
     title.font = [NSFont boldSystemFontOfSize:13]; title.frame = NSMakeRect(86, 226, 314, 22); [v addSubview:title];

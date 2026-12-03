@@ -302,11 +302,32 @@ def run():
     fs.queue.clear(); fs.frames_left = 0; fs.gap = 0
     fs.touch(C, 7, 3, 2)
     r = call({'op': 'verify'}, me)
-    check('the second finger is recognized', r['ok'] and r['match'])
+    check('the second finger is recognized and named', r['ok'] and r['match'] and r.get('finger') == 'Left index')
     fs.queue.clear(); fs.frames_left = 0; fs.gap = 0
     fs.touch(A, 6, -2, 2)
     r = call({'op': 'verify'}, me)
-    check('the first finger still works', r['ok'] and r['match'])
+    check('the first finger still works and is named', r['ok'] and r['match'] and r.get('finger') == core.DEFAULT_FINGER)
+    # status metadata cache avoids decrypting templates on repeated status calls
+    st_a = call({'op': 'status'}, me)
+    load_calls = {'n': 0}
+    orig_load_meta = store.load_meta
+    def counting_load_meta(u):
+        load_calls['n'] += 1
+        return orig_load_meta(u)
+    store.load_meta = counting_load_meta
+    st_b = call({'op': 'status'}, me)
+    store.load_meta = orig_load_meta
+    check('status caches finger metadata (0 extra decrypts)', load_calls['n'] == 0 and len(st_b.get('finger_details', [])) == 2)
+    check('status exposes history entries', len(st_b.get('history', [])) > 0)
+    # rename a finger (needs a confirming finger)
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0; fs.touch(A, 6, -2, 2)
+    r = call({'op': 'rename_finger', 'finger': 'Left index', 'new_name': 'Left thumb'}, me)
+    check('rename_finger updates label (%s)' % r.get('fingers'), r['ok'] and r['fingers'] == [core.DEFAULT_FINGER, 'Left thumb'])
+    r = call({'op': 'rename_finger', 'finger': 'Left thumb', 'new_name': core.DEFAULT_FINGER}, me)
+    check('rename_finger refuses duplicate name', not r['ok'] and 'already' in r['error'])
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0; fs.touch(A, 6, -2, 2)
+    r = call({'op': 'rename_finger', 'finger': 'Left thumb', 'new_name': 'Left index'}, me)
+    check('rename_finger restores label', r['ok'] and r['fingers'] == [core.DEFAULT_FINGER, 'Left index'])
     saved_max = core.MAX_FINGERS; core.MAX_FINGERS = 2
     r = call({'op': 'add_finger', 'finger': 'Thumb'}, me)
     check('finger limit enforced', not r['ok'] and 'at most' in r['error'])

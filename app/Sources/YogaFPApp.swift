@@ -1,0 +1,118 @@
+// YogaFPApp.swift — Regular macOS app with dynamic Dock/menu-bar companion lifecycle.
+import SwiftUI
+import AppKit
+
+@MainActor
+final class MainWindowController: NSObject, NSWindowDelegate {
+    static let shared = MainWindowController()
+    private var window: NSWindow?
+    weak var model: AppModel?
+
+    func open(model: AppModel) {
+        self.model = model
+        NSApp.setActivationPolicy(.regular)
+        if window == nil {
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: 580),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            w.title = "YogaFP"
+            w.titlebarAppearsTransparent = false
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.contentView = NSHostingView(rootView: MainWindowView(model: model))
+            w.center()
+            window = w
+        }
+        model.refresh(checkIntegrations: true)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let model else { return }
+        if model.keepInMenuBar {
+            // Drop cleanly to menu-bar companion mode so sudo HUD stays available without cluttering the Dock.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                if self.window?.isVisible != true {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+        } else {
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var model: AppModel?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let startHidden = CommandLine.arguments.contains("--background")
+        if startHidden {
+            Task { @MainActor in NSApp.setActivationPolicy(.accessory) }
+        } else {
+            Task { @MainActor in
+                if let m = self.model { MainWindowController.shared.open(model: m) }
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Task { @MainActor in
+            if let m = self.model { MainWindowController.shared.open(model: m) }
+        }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return false
+    }
+}
+
+struct CompanionMenuView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Text("YogaFP · \(model.statusLine)")
+        Text("sudo: \(model.sudoEnabled ? "on" : "off") · admin: \(model.adminEnabled ? "on" : "off") · fingers: \(model.fingers.count)/\(model.maxFingers)")
+        Divider()
+        Button("Open YogaFP…") {
+            MainWindowController.shared.open(model: model)
+        }
+        Button("Test Fingerprint") {
+            model.selectedSection = .overview
+            MainWindowController.shared.open(model: model)
+            model.runInlineTest()
+        }
+        .disabled(!model.online || !model.sensorReady || !model.enrolled)
+        Divider()
+        Button("Refresh Status") { model.refresh(checkIntegrations: true) }
+        Button("Check for Updates…") { Updates.check() }
+        Divider()
+        Button("Quit YogaFP") { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
+    }
+}
+
+@main
+struct YogaFPApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        MenuBarExtra {
+            CompanionMenuView(model: model)
+        } label: {
+            Image(systemName: model.menuBarSymbol)
+                .onAppear {
+                    delegate.model = model
+                    if !CommandLine.arguments.contains("--background") {
+                        MainWindowController.shared.open(model: model)
+                    }
+                }
+        }
+    }
+}

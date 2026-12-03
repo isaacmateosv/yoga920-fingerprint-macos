@@ -6,6 +6,7 @@
   yogafp add [count]            add touches for an area that is often not recognized (--finger NAME)
   yogafp fingers                list your enrolled fingers
   yogafp add-finger NAME        enroll another finger, e.g. "Left index" (max 3; confirm with an enrolled one)
+  yogafp rename-finger OLD NEW  rename an enrolled finger (confirm with an enrolled finger)
   yogafp remove-finger NAME     remove one finger (confirm with an enrolled finger)
   yogafp test [tries]           print match scores (threshold tuning)
   yogafp delete                 delete your fingerprint data (confirms with your finger first)
@@ -82,6 +83,10 @@ def main(argv=None):
         finger = ' '.join(rest)
         if cmd == 'remove-finger' and input('Remove the finger %r? [y/N] ' % finger).strip().lower() != 'y':
             return 1
+    if cmd == 'rename-finger':
+        if len(rest) != 2:
+            sys.exit('usage: yogafp rename-finger "Old name" "New name"')
+        finger, req['new_name'] = rest[0], rest[1]
     if finger:
         req['finger'] = finger
     if os.geteuid() == 0:
@@ -118,7 +123,11 @@ def main(argv=None):
         print('\n'.join('  %d. %s' % (i + 1, n) for i, n in enumerate(names)) if names else 'no fingers enrolled')
         return 0
     if cmd == 'verify':
-        print('MATCH' if res.get('match') else 'NO MATCH (%s)' % res.get('reason'))
+        if res.get('match'):
+            fn = res.get('finger')
+            print('MATCH (%s)' % fn if fn else 'MATCH')
+        else:
+            print('NO MATCH (%s)' % res.get('reason'))
         return 0 if res.get('match') else 2
     print(json.dumps(out, indent=2))
     return 0

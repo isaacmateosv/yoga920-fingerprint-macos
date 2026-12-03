@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 OUT=build/YogaFP.app
 rm -rf build; mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
+SOURCES=(Sources/*.swift)
 for arch in x86_64 arm64; do
-  swiftc -O -parse-as-library -target "$arch-apple-macos14.0" -o "build/YogaFP-$arch" YogaFP.swift
+  swiftc -O -parse-as-library -target "$arch-apple-macos14.0" -o "build/YogaFP-$arch" "${SOURCES[@]}"
 done
 lipo -create -output "$OUT/Contents/MacOS/YogaFP" build/YogaFP-x86_64 build/YogaFP-arm64
 rm -f build/YogaFP-x86_64 build/YogaFP-arm64
@@ -19,14 +20,16 @@ cat > "$OUT/Contents/Info.plist" <<'EOF'
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>com.yogafp.menubar</string>
   <key>CFBundleName</key><string>YogaFP</string>
+  <key>CFBundleDisplayName</key><string>YogaFP</string>
   <key>CFBundleExecutable</key><string>YogaFP</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.1</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>3</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>YogaFP asks for administrator approval to enroll a fingerprint.</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAppleEventsUsageDescription</key><string>YogaFP asks for administrator approval to enroll a fingerprint or update settings.</string>
 </dict></plist>
 EOF
 codesign --force --deep -s - "$OUT"

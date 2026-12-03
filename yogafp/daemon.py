@@ -22,15 +22,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))                                  # yogafp package
 sys.path.insert(0, os.environ.get('YOGAFP_VALIDITY_SRC', os.path.join(os.path.dirname(HERE), 'vendor')))
 
-from yogafp import core
+from yogafp import core, __version__ as VERSION
 
 SOCK = os.environ.get('YOGAFP_SOCKET', '/var/run/yogafpd.sock')
 DATA = os.environ.get('YOGAFP_DATA', '/Library/Application Support/yoga-fp')
-VERSION = '0.2.1'
 
 GRANT_SECONDS = 300
 FAIL_WINDOW, FAIL_MAX, LOCKOUT = 120, 5, 60
 PASSWORD_MAX_AGE = 48 * 3600     # like Touch ID: fingerprint needs a password within the last 48 h
+HISTORY_MAX = 25
 
 log = logging.getLogger('yogafpd')
 
@@ -62,12 +62,62 @@ class Daemon:
         self.wlock = threading.Lock()
         self.auth = None           # running PAM verify: {'uid', 'service', 'cancel': Event}
         self._mosaics = {}         # uid -> (template mtime, clusters)
+        self._meta_cache = {}      # uid -> (template mtime, finger_names, finger_details)
+        self._present_cache = (0.0, None)   # (ts, bool) for USB presence when sensor is not yet ready
+        self.history = {}          # uid -> recent auth/management events (in memory only, no biometrics)
         self.password_at = {}      # uid -> last successful password authentication (sudo / admin dialog)
         self.password_required = set()   # uids that must use their password once (e.g. after 5 failures)
         self.matches = {}          # one-time nonce -> (uid, time): proof of a real match for the auth plugin
         self.mlock = threading.Lock()
 
     MATCH_TTL = 60
+
+    def record_history(self, uid, service, outcome, finger=None):
+        ev = {'ts': int(self.now()), 'service': str(service), 'outcome': str(outcome)}
+        if finger:
+            ev['finger'] = str(finger)
+        h = self.history.setdefault(uid, [])
+        h.insert(0, ev)
+        del h[HISTORY_MAX:]
+
+    def finger_summary(self, uid):
+        """Cached per-finger summary keyed by template mtime, so `status` avoids Keychain + AES + np.load."""
+        p = self.store.path(uid)
+        try:
+            st = os.stat(p)
+        except FileNotFoundError:
+            self._meta_cache.pop(uid, None)
+            return [], []
+        key = (st.st_mtime_ns, st.st_size)
+        cached = self._meta_cache.get(uid)
+        if cached and cached[0] == key:
+            return cached[1], cached[2]
+        _, labels, guided = self.store.load_meta(uid)
+        names = list(dict.fromkeys(labels))
+        details = [
+            {'name': name,
+             'guided': sum(1 for l, g in zip(labels, guided) if l == name and g),
+             'learned': sum(1 for l, g in zip(labels, guided) if l == name and not g)}
+            for name in names
+        ]
+        self._meta_cache[uid] = (key, names, details)
+        return names, details
+
+    def sensor_present_cached(self):
+        s = self.sensor
+        if s is None:
+            return None
+        if s.ready:
+            return True
+        now = time.time()
+        if now - self._present_cache[0] < 5.0 and self._present_cache[1] is not None:
+            return self._present_cache[1]
+        val = s.present()
+        self._present_cache = (now, val)
+        return val
+
+    def notify_status(self, uid):
+        self.broadcast(uid, {'event': 'status_changed'})
 
     def record_match(self, nonce, uid):
         if not nonce:
@@ -202,6 +252,7 @@ class Daemon:
             for i in reversed(learned[:-core.ADAPT_MAX_LEARNED] if len(learned) > core.ADAPT_MAX_LEARNED else []):
                 del samples[i], labels[i], guided[i]      # oldest learned of this finger go first
             self.store.save(uid, samples, labels=labels, guided=guided)
+            self._meta_cache.pop(uid, None)
             log.info('template learned a new area uid=%d finger=%r (guided %d + learned %d)', uid, finger,
                      sum(1 for i in range(len(samples)) if labels[i] == finger and guided[i]),
                      sum(1 for i in range(len(samples)) if labels[i] == finger and not guided[i]))
@@ -215,14 +266,14 @@ class Daemon:
             raise core.FPError(block)
         if self.rate_limited(uid):
             raise core.FPError('too many failed attempts; try again in a minute')
-        samples = self.store.load(uid)
+        samples, labels, _ = self.store.load_meta(uid)
         thr, method = self.threshold(), self.method()
         cap.take_blank()
         for i in range(tries):
             cap.emit({'event': 'place', 'msg': 'Touch the fingerprint sensor', 'try': i + 1, 'of': tries})
             ft = cap.probe(timeout)
             if ft is None:
-                return False, 'timeout'
+                return False, 'timeout', None
             best, _, mos = self.scores(uid, ft, samples)
             used = mos if method == 'mosaic' else best
             ok = used >= thr
@@ -230,15 +281,16 @@ class Daemon:
                      i + 1, tries, method, best, mos, thr, len(ft[0]), 'MATCH' if ok else 'no-match')  # numbers only
             self.note_result(uid, ok)
             if ok:
-                cap.emit({'event': 'matched'})
+                matched_finger = labels[max(range(len(samples)), key=lambda k: core.inliers(ft, samples[k]))]
+                cap.emit({'event': 'matched', 'finger': matched_finger})
                 if learn and used >= core.ADAPT_FACTOR * thr:
                     self.adapt(uid, ft, best)
-                return True, 'match'
+                return True, 'match', matched_finger
             cap.emit({'event': 'nomatch', 'msg': 'Not recognized - try again'})
             if self.rate_limited(uid) or uid in self.password_required:
-                return False, 'locked'
+                return False, 'locked', None
             cap.wait_lift()
-        return False, 'nomatch'
+        return False, 'nomatch', None
 
     # ------------------------------------------------------------ request handling
     def handle(self, req, caller, emit, cancelled):
@@ -250,11 +302,25 @@ class Daemon:
 
         if op == 'status':
             s = self.sensor
-            return {'version': VERSION, 'uid': uid, 'enrolled': self.store.enrolled(uid), 'threshold': self.threshold(),
-                    'method': self.method(), 'password_needed': self.policy_block(uid),
-                    'fingers': self.store.fingers(uid),
-                    'sensor_present': (s.present() if s else None), 'sensor_ready': bool(s and s.ready),
+            names, details = self.finger_summary(uid)
+            now = self.now()
+            lp = self.last_password(uid)
+            recent_fails = [t for t in self.fails.get(uid, []) if now - t < FAIL_WINDOW]
+            lock_rem = max(0, int(self.locked_until.get(uid, 0) - now))
+            return {'version': VERSION, 'uid': uid, 'enrolled': bool(names), 'threshold': self.threshold(),
+                    'method': self.method(), 'threshold_min': dict(core.THRESHOLD_MIN),
+                    'max_fingers': core.MAX_FINGERS, 'password_needed': self.policy_block(uid),
+                    'password_age_s': (max(0, int(now - lp)) if lp else None),
+                    'password_max_age_s': PASSWORD_MAX_AGE,
+                    'failed_attempts': len(recent_fails), 'fail_max': FAIL_MAX,
+                    'lockout_remaining_s': lock_rem,
+                    'fingers': names, 'finger_details': details,
+                    'history': list(self.history.get(uid, [])[:15]),
+                    'sensor_present': self.sensor_present_cached(), 'sensor_ready': bool(s and s.ready),
                     'grant': self.grants.get(uid, 0) > time.time()}
+
+        if op == 'history':
+            return {'history': list(self.history.get(uid, []))}
 
         if op == 'watch':
             wid = object()
@@ -298,12 +364,15 @@ class Daemon:
                 json.dump(cfg, f)
             os.replace(tmp, self.config_path())
             log.info('config set: %s', cfg)
+            self.notify_status(uid)
             return cfg
 
         if op == 'password_ok':        # root only: PAM / auth plugin report a successful password authentication
             if not is_root:
                 raise core.FPError('root only')
             self.note_password(uid)
+            self.record_history(uid, 'password', 'ok')
+            self.notify_status(uid)
             log.info('password authentication recorded for uid=%d', uid)
             return {'recorded': True}
 
@@ -321,9 +390,10 @@ class Daemon:
             if not is_root:
                 raise core.FPError('root only')
             self.grants[uid] = time.time() + GRANT_SECONDS
+            self.notify_status(uid)
             return {'granted_until': self.grants[uid]}
 
-        if op not in ('verify', 'enroll', 'add', 'delete', 'setup', 'test', 'add_finger', 'remove_finger'):
+        if op not in ('verify', 'enroll', 'add', 'delete', 'setup', 'test', 'add_finger', 'remove_finger', 'rename_finger'):
             raise core.FPError('unknown op')
 
         finger = req.get('finger')
@@ -331,8 +401,13 @@ class Daemon:
             finger = str(finger).strip()
             if not (1 <= len(finger) <= 32) or not finger.isprintable():
                 raise core.FPError('finger name must be 1-32 printable characters')
+        new_name = req.get('new_name')
+        if new_name is not None:
+            new_name = str(new_name).strip()
+            if not (1 <= len(new_name) <= 32) or not new_name.isprintable():
+                raise core.FPError('new finger name must be 1-32 printable characters')
         if op == 'add_finger':
-            have = self.store.fingers(uid)
+            have, _ = self.finger_summary(uid)
             if not finger:
                 raise core.FPError('give the new finger a name, e.g. "Left index"')
             if finger in have:
@@ -341,8 +416,16 @@ class Daemon:
                 raise core.FPError('at most %d fingers per account' % core.MAX_FINGERS)
             if not have:
                 op = 'enroll'                              # first finger: same as a normal enrollment
-        if op == 'remove_finger' and finger not in self.store.fingers(uid):
+        if op == 'remove_finger' and finger not in self.finger_summary(uid)[0]:
             raise core.FPError('no finger named %r' % finger)
+        if op == 'rename_finger':
+            have, _ = self.finger_summary(uid)
+            if not finger or finger not in have:
+                raise core.FPError('no finger named %r' % finger)
+            if not new_name:
+                raise core.FPError('give the finger a new name')
+            if new_name != finger and new_name in have:
+                raise core.FPError('a finger named %r is already enrolled' % new_name)
 
         if not self.lock.acquire(blocking=False):
             raise core.FPError('busy: another fingerprint operation is in progress')
@@ -358,6 +441,8 @@ class Daemon:
                     return {'sensor_ready': True, 'note': 'already open'}
                 emit({'event': 'status', 'msg': 'Pairing / loading firmware / calibrating (may reboot the sensor)'})
                 sensor.open()
+                self._present_cache = (0.0, None)
+                self.notify_status(uid)
                 return {'sensor_ready': True}
 
             if op == 'verify':
@@ -367,10 +452,11 @@ class Daemon:
                 if nonce and not re.fullmatch(r'[0-9a-f]{32,64}', nonce):
                     raise core.FPError('bad nonce')
                 if not service:
-                    ok, why = self.do_verify(uid, cap, tries, tmo)
+                    ok, why, matched = self.do_verify(uid, cap, tries, tmo)
+                    self.record_history(uid, 'admin' if nonce else 'verify', 'match' if ok else why, matched)
                     if ok:
                         self.record_match(nonce, uid)
-                    return {'match': ok, 'reason': why}
+                    return {'match': ok, 'reason': why, **({'finger': matched} if matched else {})}
                 # PAM authentication (e.g. sudo): mirror progress to the user's menu bar app, allow cancel.
                 cancel = threading.Event()
                 self.auth = {'uid': uid, 'service': service, 'cancel': cancel}
@@ -382,20 +468,26 @@ class Daemon:
                                     ref_path=os.path.join(self.store.root, 'blank-ref.npy'))
                 self.broadcast(uid, {'event': 'auth_start', 'auth': service})
                 result = 'error'
+                matched = None
                 try:
-                    ok, why = self.do_verify(uid, cap2, tries, tmo)
+                    ok, why, matched = self.do_verify(uid, cap2, tries, tmo)
                     result = 'match' if ok else why
+                    self.record_history(uid, service, result, matched)
                     if ok:
                         self.record_match(nonce, uid)
-                    return {'match': ok, 'reason': why}
+                    return {'match': ok, 'reason': why, **({'finger': matched} if matched else {})}
                 except core.FPError as e:
                     result = 'cancelled' if cancel.is_set() else 'error'
+                    self.record_history(uid, service, result)
                     if cancel.is_set():
                         raise core.FPError('cancelled: use your password')
                     raise
                 finally:
                     self.auth = None
-                    self.broadcast(uid, {'event': 'auth_end', 'auth': service, 'result': result})
+                    end_ev = {'event': 'auth_end', 'auth': service, 'result': result}
+                    if matched:
+                        end_ev['finger'] = matched
+                    self.broadcast(uid, end_ev)
 
             if op == 'test':           # diagnostic scores for threshold tuning; own uid only for non-root
                 samples = self.store.load(uid)
@@ -416,14 +508,14 @@ class Daemon:
                     cap.wait_lift()
                 return {'scores': scores, 'threshold': thr, 'method': method}
 
-            # enroll / add / delete: authorize
+            # enroll / add / delete / rename: authorize
             if not is_root:
                 granted = self.grants.get(uid, 0) > time.time()
                 if not granted:
                     if not self.store.enrolled(uid):
                         raise core.FPError('first enrollment needs an administrator: run `sudo yogafp grant-enroll`')
                     emit({'event': 'status', 'msg': 'Confirm with an enrolled finger first'})
-                    ok, why = self.do_verify(uid, cap, 3, 10, learn=False)
+                    ok, why, _ = self.do_verify(uid, cap, 3, 10, learn=False)
                     if not ok:
                         raise core.FPError('fingerprint not confirmed (%s)' % why)
                     cap.wait_lift()
@@ -431,7 +523,21 @@ class Daemon:
 
             if op == 'delete':
                 self.store.delete(uid)
+                self._meta_cache.pop(uid, None)
+                self.record_history(uid, 'manage', 'deleted')
+                self.notify_status(uid)
                 return {'deleted': True}
+
+            if op == 'rename_finger':
+                samples, labels, guided = self.store.load_meta(uid)
+                labels = [new_name if l == finger else l for l in labels]
+                self.store.save(uid, samples, labels=labels, guided=guided)
+                self._meta_cache.pop(uid, None)
+                names, _ = self.finger_summary(uid)
+                self.record_history(uid, 'manage', 'renamed', new_name)
+                self.notify_status(uid)
+                log.info('finger %r renamed to %r for uid=%d', finger, new_name, uid)
+                return {'renamed': [finger, new_name], 'fingers': names}
 
             if op == 'remove_finger':
                 samples, labels, guided = self.store.load_meta(uid)
@@ -441,8 +547,12 @@ class Daemon:
                 else:
                     self.store.save(uid, [samples[i] for i in keep], labels=[labels[i] for i in keep],
                                     guided=[guided[i] for i in keep])
+                self._meta_cache.pop(uid, None)
+                names, _ = self.finger_summary(uid)
+                self.record_history(uid, 'manage', 'removed', finger)
+                self.notify_status(uid)
                 log.info('finger %r removed for uid=%d', finger, uid)
-                return {'removed': finger, 'fingers': self.store.fingers(uid)}
+                return {'removed': finger, 'fingers': names}
 
             cap.take_blank(trusted=(op in ('enroll', 'add_finger')))
             if op == 'add':                                # extra touches for an area that is often missed
@@ -455,18 +565,28 @@ class Daemon:
                 new = cap.enroll([], regions)
                 self.store.save(uid, samples + new, labels=labels + [target] * len(new),
                                 guided=guided + [True] * len(new))
+                self._meta_cache.pop(uid, None)
+                self.record_history(uid, 'manage', 'improved', target)
+                self.notify_status(uid)
                 return {'samples': len(samples) + len(new), 'finger': target}
             if op == 'add_finger':
                 samples, labels, guided = self.store.load_meta(uid)
                 new = cap.enroll([], core.REGIONS)
                 self.store.save(uid, samples + new, labels=labels + [finger] * len(new),
                                 guided=guided + [True] * len(new))
+                self._meta_cache.pop(uid, None)
+                names, _ = self.finger_summary(uid)
+                self.record_history(uid, 'manage', 'added', finger)
+                self.notify_status(uid)
                 log.info('finger %r added for uid=%d (%d touches)', finger, uid, len(new))
-                return {'samples': len(new), 'finger': finger, 'fingers': self.store.fingers(uid)}
+                return {'samples': len(new), 'finger': finger, 'fingers': names}
             # enroll: fresh enrollment of one finger, replacing everything
             new = cap.enroll([], core.REGIONS)
             name = finger or core.DEFAULT_FINGER
             self.store.save(uid, new, labels=[name] * len(new), guided=[True] * len(new))
+            self._meta_cache.pop(uid, None)
+            self.record_history(uid, 'manage', 'enrolled', name)
+            self.notify_status(uid)
             return {'samples': len(new), 'finger': name, 'fingers': [name]}
         finally:
             self.lock.release()
