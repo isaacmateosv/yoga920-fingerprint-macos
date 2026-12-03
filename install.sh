@@ -158,6 +158,9 @@ cmd_install() {
   # Python runtime (private, root-owned)
   if [[ -x "$PB/runtime/bin/python3" ]]; then
     ditto "$PB/runtime" "$PREFIX.new/runtime"; say "Python runtime: bundled private copy"
+  elif [[ -z "${PYTHON:-}" && -x "$PREFIX/runtime/bin/python3" ]] && \
+       "$PREFIX/runtime/bin/python3" -I -c 'import numpy, cv2, cryptography, usb, libusb_package' 2>/dev/null; then
+    ditto "$PREFIX/runtime" "$PREFIX.new/runtime"; say "Python runtime: reusing existing private copy"
   else
     local py; py="$(find_python)"
     say "Python: $py ($("$py" -V 2>&1))"
