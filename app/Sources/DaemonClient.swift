@@ -51,6 +51,7 @@ struct HistoryItem: Identifiable, Equatable {
     var displayService: String {
         switch service {
         case "sudo": return "Terminal sudo"
+        case "screensaver", "screensaver_new": return "Lock Screen"
         case "admin": return "Admin Dialog"
         case "verify": return "Sensor Test"
         case "password": return "Password Refresh"

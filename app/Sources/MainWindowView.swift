@@ -132,6 +132,15 @@ struct OverviewPane: View {
                     }
                     Divider()
                     QuickToggleRow(
+                        title: "Use Fingerprint on macOS Lock Screen",
+                        subtitle: model.lockScreenEnabled ? "Active — press Space + Return (or Return) and touch sensor" : "Off — keeps native Lock Screen UI (not cold boot)",
+                        isOn: model.lockScreenEnabled,
+                        disabled: !model.enrolled || model.setupBusy
+                    ) {
+                        model.sudoInTerminal(model.lockScreenEnabled ? "disable-lockscreen" : "enable-lockscreen")
+                    }
+                    Divider()
+                    QuickToggleRow(
                         title: "Use Fingerprint for macOS Admin Dialogs",
                         subtitle: model.adminEnabled ? "Active for installers, App Store, and System Settings" : "Off — runs a private self-check first",
                         isOn: model.adminEnabled,
@@ -410,6 +419,23 @@ struct IntegrationsPane: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
+                // Lock Screen card
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("macOS Lock Screen (PAM)", systemImage: "lock.display")
+                            .font(.headline)
+                        Spacer()
+                        Button(model.lockScreenEnabled ? "Disable" : "Enable in Terminal…") {
+                            model.sudoInTerminal(model.lockScreenEnabled ? "disable-lockscreen" : "enable-lockscreen")
+                        }
+                        .disabled(!model.enrolled || model.setupBusy)
+                    }
+                    Text("Keeps Apple's native Lock Screen UI. Wake your Mac, press Space + Return (or Return), and touch the sensor. Typing your real password skips fingerprint immediately in 0 ms and refreshes your 48-hour Touch ID window. Cold boot login remains password-only; re-enable after macOS updates.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+
                 // Admin dialogs card
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -480,7 +506,7 @@ struct IntegrationsPane: View {
                     Label("Privacy & macOS Security Boundaries", systemImage: "hand.raised")
                         .font(.headline)
                     Text("• Biometric feature points are encrypted with AES-256-GCM (System Keychain key) in a root-only folder; raw images never touch disk.")
-                    Text("• Full SIP stays enabled: macOS restricts Lock Screen unlock, Apple Pay, and Apple Passwords exclusively to Apple's Secure Enclave hardware, so those stay password-based.")
+                    Text("• Full SIP stays enabled: macOS restricts Cold Boot Login, Apple Pay, and Apple Passwords exclusively to Apple's Secure Enclave hardware, so those stay password-based.")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -682,6 +708,7 @@ struct ActivityPane: View {
                     HealthRow(label: "USB Sensor (06cb:0081)", ok: model.sensorReady,
                               detail: model.sensorReady ? "Paired & ready" : (model.sensorPresent ? "Detected, initializing" : "Not detected"))
                     HealthRow(label: "Terminal sudo PAM", ok: model.sudoEnabled, detail: model.sudoEnabled ? "Enabled" : "Disabled")
+                    HealthRow(label: "Lock Screen PAM", ok: model.lockScreenEnabled, detail: model.lockScreenEnabled ? "Enabled" : "Disabled")
                     HealthRow(label: "Admin Dialog Plugin", ok: model.adminEnabled, detail: model.adminEnabled ? "Enabled" : "Disabled")
                 }
                 .padding(16)

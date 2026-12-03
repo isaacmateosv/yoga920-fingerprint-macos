@@ -11,7 +11,10 @@
  *   - The daemon socket's peer must be uid 0 (getpeereid), so a user process can't impersonate it.
  *   - Match -> PAM_SUCCESS. No match / timeout -> PAM_AUTH_ERR ("sufficient" then continues to password).
  *
- * Module options:  tries=N (1-5, default 3)   timeout=S (2-30 s per try, default 10)   debug
+ * Module options:  tries=N (1-5, default 3)   timeout=S (2-30 s per try, default 10)   screensaver   debug
+ *   screensaver: only invoke the sensor when PAM_AUTHTOK is empty or a single Space (" "), so
+ *                typing a real password on the macOS Lock Screen skips fingerprint in 0 ms while
+ *                still crediting the password in pam_sm_setcred. Suppresses PAM_TEXT_INFO prompts.
  */
 #define PAM_SM_AUTH
 #include <security/pam_appl.h>
@@ -102,6 +105,7 @@ static void report_password(uid_t uid) {
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     (void)flags;
     int debug = has_opt(argc, argv, "debug");
+    int screensaver = has_opt(argc, argv, "screensaver");
     int tries = opt_int(argc, argv, "tries", 3, 1, 5);
     int tmo = opt_int(argc, argv, "timeout", 10, 2, 30);
 
@@ -116,6 +120,15 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
     if (is_remote(pamh)) {
         if (debug) syslog(LOG_AUTH | LOG_DEBUG, "pam_yogafp: remote session, skipping");
         return PAM_IGNORE;
+    }
+
+    if (screensaver) {
+        const char *tok = NULL;
+        if (pam_get_item(pamh, PAM_AUTHTOK, (const void **)&tok) == PAM_SUCCESS &&
+            tok && tok[0] != '\0' && !(tok[0] == ' ' && tok[1] == '\0')) {
+            if (debug) syslog(LOG_AUTH | LOG_DEBUG, "pam_yogafp: screensaver password supplied, skipping");
+            return PAM_IGNORE;
+        }
     }
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -175,16 +188,19 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
                 result = PAM_AUTH_ERR;          /* touched but not recognized / timed out */
             } else {
                 /* daemon error: not enrolled, sensor unavailable, locked out ... -> password */
-                if (json_str(line, "error", msg, sizeof msg) && (debug || strstr(msg, "too many") || strstr(msg, "cancelled") || strstr(msg, "password required")))
+                if (!screensaver && json_str(line, "error", msg, sizeof msg) && (debug || strstr(msg, "too many") || strstr(msg, "cancelled") || strstr(msg, "password required")))
                     info(pamh, msg);
                 result = PAM_IGNORE;
             }
             break;
         }
         if (strstr(line, "\"event\": \"place\"")) {
-            if (!prompted) { info(pamh, "Touch the fingerprint sensor (or wait to use your password)"); prompted = 1; }
+            if (!prompted) {
+                if (!screensaver) info(pamh, "Touch the fingerprint sensor (or wait to use your password)");
+                prompted = 1;
+            }
         } else if (strstr(line, "\"event\": \"nomatch\"") || strstr(line, "\"event\": \"partial\"")) {
-            if (json_str(line, "msg", msg, sizeof msg)) info(pamh, msg);
+            if (!screensaver && json_str(line, "msg", msg, sizeof msg)) info(pamh, msg);
         }
     }
     fclose(f);

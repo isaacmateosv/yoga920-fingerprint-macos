@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
 
     // System integration state
     @Published var sudoEnabled = false
+    @Published var lockScreenEnabled = false
     @Published var adminEnabled = false
     @Published var loginItemEnabled = false
     @Published var keepInMenuBar: Bool {
@@ -135,6 +136,9 @@ final class AppModel: ObservableObject {
     func refresh(checkIntegrations: Bool = false) {
         sudoEnabled = (try? String(contentsOfFile: "/etc/pam.d/sudo_local", encoding: .utf8))?
             .contains("pam_yogafp.so") ?? false
+        lockScreenEnabled = ["/etc/pam.d/screensaver", "/etc/pam.d/screensaver_new"].contains { path in
+            (try? String(contentsOfFile: path, encoding: .utf8))?.contains("pam_yogafp.so") ?? false
+        }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         touchFill.refreshStatus()
 
@@ -215,6 +219,11 @@ final class AppModel: ObservableObject {
             return
         }
         guard let svc = ev["auth"] as? String else { return }
+        if svc == "screensaver" || svc == "screensaver_new" {
+            if kind == "auth_start", touchFill.phase != .idle { touchFill.cancel() }
+            if kind == "auth_end" { refresh(checkIntegrations: false) }
+            return
+        }
         switch kind {
         case "auth_start":
             if touchFill.phase != .idle { touchFill.cancel() }
@@ -485,11 +494,27 @@ final class AppModel: ObservableObject {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("YogaFP")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let f = dir.appendingPathComponent("\(action).command")
+        let title: String
+        let hint: String
+        switch action {
+        case "enable-sudo":
+            title = "turn on fingerprint for sudo"
+            hint = "Type your password below. Then touch the sensor twice when asked."
+        case "disable-sudo":
+            title = "turn off fingerprint for sudo"
+            hint = "Type your password below."
+        case "enable-lockscreen":
+            title = "turn on fingerprint for macOS Lock Screen"
+            hint = "Type your password below. Then touch the sensor when asked to verify the PAM stack."
+        default:
+            title = "turn off fingerprint for macOS Lock Screen"
+            hint = "Type your password below."
+        }
         let script = """
         #!/bin/bash
         clear
-        echo "YogaFP: \(action == "enable-sudo" ? "turn on fingerprint for sudo" : "turn off fingerprint for sudo")"
-        echo "Type your password below. \(action == "enable-sudo" ? "Then touch the sensor twice when asked." : "")"
+        echo "YogaFP: \(title)"
+        echo "\(hint)"
         echo
         sudo /usr/local/libexec/yoga-fp/yogafp-admin.sh \(action)
         echo
@@ -572,6 +597,7 @@ final class AppModel: ObservableObject {
         Matching: \(method) (threshold \(threshold))
         Password Policy: \(passwordRemainingText)
         sudo PAM: \(sudoEnabled ? "enabled" : "disabled")
+        Lock Screen PAM: \(lockScreenEnabled ? "enabled" : "disabled")
         Admin Dialogs: \(adminEnabled ? "enabled" : "disabled")
         Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (saved: \(touchFill.hasSavedPassword), accessibility: \(touchFill.accessibilityGranted))
         Login Item: \(loginItemEnabled ? "enabled" : "disabled")
