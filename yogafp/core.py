@@ -195,12 +195,10 @@ def _rootsift(desc):
     return np.sqrt(desc / np.maximum(s, 1e-7)).astype(np.float32)
 
 
-def align(a, b):
-    """Match features a against b. Returns (inlier count, 2x3 similarity transform a->b or None)."""
-    (kpa, da), (kpb, db) = a, b
-    if len(da) < 2 or len(db) < 2:
+def _align_raw(kpa, ra, kpb, rb):
+    """Core orientation-consistent RANSAC alignment on pre-normalized RootSIFT descriptors."""
+    if len(ra) < 2 or len(rb) < 2:
         return 0, None
-    ra, rb = _rootsift(da), _rootsift(db)
     good = [m for m, n in (p for p in _bf.knnMatch(ra, rb, k=2) if len(p) == 2)
             if m.distance < 0.78 * n.distance]
     if len(good) < 4:
@@ -224,6 +222,14 @@ def align(a, b):
         if abs(ang_diff) <= ORIENT_MAX_DEG:
             inlier_count += 1
     return inlier_count, M
+
+
+def align(a, b):
+    """Match features a against b. Returns (inlier count, 2x3 similarity transform a->b or None)."""
+    (kpa, da), (kpb, db) = a, b
+    if len(da) < 2 or len(db) < 2:
+        return 0, None
+    return _align_raw(kpa, _rootsift(da), kpb, _rootsift(db))
 
 
 def inliers(a, b):
@@ -303,12 +309,17 @@ def score(probe, samples):
     return (sc[0] if sc else 0), sc[:3]
 
 
-def score_fast(probe, samples, labels, threshold, order=None):
+def score_fast(probe, samples, labels, threshold, order=None, pre_rs=None):
     """MRU-ordered match with early exit on clear matches and multi-sample consensus.
+    pre_rs: optional list of precomputed RootSIFT descriptors matching samples.
     Returns (best_score, best_index, consensus_ok, consensus_finger)."""
     n = len(samples)
     if n == 0:
         return 0, -1, False, None
+    kpa, da = probe
+    if len(da) < 2:
+        return 0, -1, False, None
+    ra = _rootsift(da)
     idxs = list(order) if order is not None else list(range(n))
     seen = set(idxs)
     idxs.extend(i for i in range(n) if i not in seen)
@@ -319,7 +330,9 @@ def score_fast(probe, samples, labels, threshold, order=None):
     for i in idxs:
         if i < 0 or i >= n:
             continue
-        sc = inliers(probe, samples[i])
+        kpb, db = samples[i]
+        rb = pre_rs[i] if (pre_rs is not None and i < len(pre_rs)) else _rootsift(db)
+        sc = _align_raw(kpa, ra, kpb, rb)[0]
         if sc > best_sc:
             best_sc, best_i = sc, i
         if sc >= support_floor:
@@ -487,36 +500,48 @@ class Capture:
             time.sleep(0.25)
         raise FPError('sensor is being touched; lift your finger')
 
-    def wait_finger(self, timeout):
-        """Wait for a finger that has fully landed: three consecutive frames above FINGER_ON whose
-        contrast has stopped rising and that look alike. A finger still pressing down produces
-        rising contrast and a smeared image; matching that is the usual cause of a missed first touch."""
+    def wait_finger(self, timeout, fast=False):
+        """Wait for a finger that has fully landed.
+        fast=True (verify): triggers as soon as 2 consecutive frames settle (~0.4 s instead of ~1.4 s),
+        and recovers quick taps cleanly using the peak-contrast frame on lift instead of timing out."""
         t0 = time.time()
         hist = []                                   # recent (frame, contrast) while touched
+        peak = None                                 # (contrast, frame) for quick-tap recovery
+        need = 2 if fast else 3
         while time.time() - t0 < timeout:
             f = self.grab()
             c = contrast(f, self.blank)
             if c > FINGER_ON:
+                if peak is None or c > peak[0]:
+                    peak = (c, f)
                 hist.append((f, c))
-                hist = hist[-3:]
-                if len(hist) == 3:
-                    (f0, c0), (f1, c1), (f2, c2) = hist
-                    settled = (abs(c2 - c1) < 0.08 * c2 and abs(c1 - c0) < 0.12 * c2
-                               and contrast(f2, f1) < 0.25 * c2)
-                    if settled:
-                        frames = [f1, f2]
-                        for _ in range(2):
-                            g = self.grab()
-                            # Anti-lift guard: ignore trailing frames if the user already started lifting.
-                            if contrast(g, self.blank) >= 0.85 * c2:
-                                frames.append(g)
-                            else:
-                                break
-                        avg = np.mean(frames, axis=0)
-                        return avg - self.blank
+                hist = hist[-need:]
+                if len(hist) == need:
+                    if fast:
+                        (f0, c0), (f1, c1) = hist
+                        settled = (abs(c1 - c0) < 0.08 * c1 and contrast(f1, f0) < 0.25 * c1)
+                        if settled:
+                            return (0.5 * (f0 + f1)) - self.blank
+                    else:
+                        (f0, c0), (f1, c1), (f2, c2) = hist
+                        settled = (abs(c2 - c1) < 0.08 * c2 and abs(c1 - c0) < 0.12 * c2
+                                   and contrast(f2, f1) < 0.25 * c2)
+                        if settled:
+                            frames = [f1, f2]
+                            for _ in range(2):
+                                g = self.grab()
+                                if contrast(g, self.blank) >= 0.85 * c2:
+                                    frames.append(g)
+                                else:
+                                    break
+                            return np.mean(frames, axis=0) - self.blank
             else:
+                # Quick tap: finger landed cleanly and lifted before the 2nd settled frame arrived.
+                if fast and peak is not None and peak[0] >= FINGER_ON:
+                    return peak[1] - self.blank
                 hist = []
-            time.sleep(0.03)
+                peak = None
+            time.sleep(0.008 if fast else 0.03)
         return None
 
     def wait_lift(self, timeout=15):
@@ -524,13 +549,13 @@ class Capture:
         while time.time() - t0 < timeout:
             if contrast(self.grab(), self.blank) < FINGER_OFF:
                 return
-            time.sleep(0.05)
+            time.sleep(0.025)
 
     def probe(self, timeout):
         """Wait for a good-quality touch; returns features or None on timeout."""
         t0 = time.time()
         while time.time() - t0 < timeout:
-            diff = self.wait_finger(timeout - (time.time() - t0))
+            diff = self.wait_finger(timeout - (time.time() - t0), fast=True)
             if diff is None:
                 log.info('no finger detected within %.0fs', timeout)
                 return None

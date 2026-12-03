@@ -382,89 +382,16 @@ struct IntegrationsPane: View {
     @State private var draftMethod = "best"
     @State private var draftThreshold: Double = 12
     @State private var syncedConfig = false
-    @State private var editingUnlockSecret = false
-    @State private var unlockSecretDraft = ""
 
     private let coveredRights = [
-        "App Store", "Installers", "Admin Prompts", "App Helpers", "System Keychain", "Cert Trust",
-        "Safari Events", "Network", "Sharing", "Date & Time", "Energy", "Printing", "Startup Disk", "Time Machine"
+        "App Store", "Installers", "Admin Prompts", "App Helpers", "System Keychain",
+        "Network", "Sharing", "Date & Time", "Energy", "Printing", "Startup Disk", "Time Machine"
     ]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Integrations & Security").font(.title2).bold()
-
-                // Hands-Free Auto-Assist for Apple Passwords / CoreAuthUI
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("Hands-Free Unlock for Apple Passwords", systemImage: "key.viewfinder")
-                            .font(.headline)
-                        Spacer()
-                        if model.hasUnlockSecret {
-                            Toggle("", isOn: $model.autoAssistEnabled)
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                        }
-                    }
-                    Text("When you open Apple Passwords (or Keychain Access) and macOS asks to unlock, YogaFP automatically arms the sensor — zero clicks, zero hotkeys. Touch the sensor, then press ⌘V + Return. Your password lives only in your encrypted macOS Login Keychain, stays hidden from clipboard history, and auto-wipes in 10 s.")
-                        .font(.caption).foregroundStyle(.secondary)
-
-                    if editingUnlockSecret || !model.hasUnlockSecret {
-                        HStack(spacing: 8) {
-                            SecureField("Enter your Mac login password (stored in Login Keychain)", text: $unlockSecretDraft)
-                                .textFieldStyle(.roundedBorder)
-                            Button("Save") {
-                                model.saveUnlockSecret(unlockSecretDraft)
-                                unlockSecretDraft = ""
-                                editingUnlockSecret = false
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(unlockSecretDraft.isEmpty)
-                            if editingUnlockSecret {
-                                Button("Cancel") {
-                                    unlockSecretDraft = ""
-                                    editingUnlockSecret = false
-                                }
-                            }
-                        }
-                    } else {
-                        HStack(spacing: 10) {
-                            Label(model.autoAssistEnabled ? "Active · auto-arms on Passwords & ⌃⌥⌘F" : "Paused · password stored in Keychain",
-                                  systemImage: model.autoAssistEnabled ? "checkmark.circle.fill" : "pause.circle")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(model.autoAssistEnabled ? Color.green : Color.secondary)
-                            Spacer()
-                            Button("Test Touch") {
-                                model.armAutoAssist(appName: "Passwords", manualTrigger: true)
-                            }
-                            .controlSize(.small)
-                            .disabled(!model.online || !model.sensorReady || !model.enrolled)
-                            Button("Update Password") {
-                                unlockSecretDraft = ""
-                                editingUnlockSecret = true
-                            }
-                            .controlSize(.small)
-                            Button(role: .destructive) {
-                                model.deleteUnlockSecret()
-                            } label: {
-                                Text("Remove")
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-
-                    if !model.autoAssistStatus.isEmpty {
-                        Text(model.autoAssistStatus)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("Manual shortcut anywhere (Safari, VPN, etc.): ⌃⌥⌘F · CLI power users: /usr/local/bin/yogafp-askpass")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-                .onAppear { model.refreshUnlockSecret() }
 
                 // sudo card
                 VStack(alignment: .leading, spacing: 8) {

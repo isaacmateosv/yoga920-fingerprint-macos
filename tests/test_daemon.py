@@ -405,6 +405,18 @@ def run():
     dd = cp.wait_finger(5)
     check('landing finger captured only when fully pressed', dd is not None and np.std(dd) / np.std(rs.fp) > 0.95)
 
+    # quick tap on fast verify path must return the peak frame instead of timing out
+    class QuickTap(FakeSensor):
+        def __init__(self):
+            super().__init__(); self.seq = [0] * 4 + [1.0] + [0] * 6; self.k = 0
+            yy, xx = np.mgrid[0:112, 0:112]; self.fp = (40 * np.sin(xx / 3.0 + yy / 7.0)).astype(np.float32)
+        def grab(self):
+            a = self.seq[min(self.k, len(self.seq) - 1)]; self.k += 1
+            return self.base + a * self.fp + self.rng.normal(0, 2, (112, 112)).astype(np.float32)
+    qt = QuickTap(); cp2 = core.Capture(qt, lambda e: None); cp2.take_blank()
+    dd2 = cp2.wait_finger(5, fast=True)
+    check('quick tap captured on fast verify path', dd2 is not None and np.std(dd2) / np.std(qt.fp) > 0.90)
+
     store.delete_key()
     print('\n%d/%d passed' % (sum(ok for _, ok in results), len(results)))
     return all(ok for _, ok in results)

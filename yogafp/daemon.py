@@ -52,10 +52,12 @@ def peer_pid(conn):
 
 
 class Daemon:
-    def __init__(self, store=None, sensor=None):
+    def __init__(self, store=None, sensor=None, async_adapt=False):
         self.store = store or core.Store(DATA)
         self.sensor = sensor
+        self.async_adapt = async_adapt
         self.lock = threading.Lock()
+        self._adapt_lock = threading.Lock()
         self.grants = {}           # uid -> expiry
         self.fails = {}            # uid -> [timestamps]
         self.locked_until = {}
@@ -65,7 +67,7 @@ class Daemon:
         self._ui_cancel = None     # running non-privileged verify cancel Event (preemptible by sudo/admin)
         self._mosaics = {}         # uid -> (template mtime, clusters)
         self._meta_cache = {}      # uid -> (template key, finger_names, finger_details)
-        self._tpl_cache = {}       # uid -> (template key, loaded_ts, samples, labels, guided)
+        self._tpl_cache = {}       # uid -> (template key, loaded_ts, samples, labels, guided, pre_rs)
         self._hit_order = {}       # uid -> list of sample indices ordered by most recent match
         self._present_cache = (0.0, None)   # (ts, bool) for USB presence when sensor is not yet ready
         self.history = {}          # uid -> recent auth/management events (in memory only, no biometrics)
@@ -82,7 +84,7 @@ class Daemon:
         self._hit_order.pop(uid, None)
 
     def load_meta_cached(self, uid):
-        """Short-lived root-RAM cache of decrypted templates (avoids spawning security/AES on back-to-back prompts)."""
+        """Short-lived root-RAM cache of decrypted templates + precomputed RootSIFT descriptors."""
         p = self.store.path(uid)
         try:
             st = os.stat(p)
@@ -93,10 +95,11 @@ class Daemon:
         now = time.time()
         c = self._tpl_cache.get(uid)
         if c and c[0] == key and now - c[1] <= TEMPLATE_CACHE_TTL:
-            return c[2], c[3], c[4]
+            return c[2], c[3], c[4], c[5]
         samples, labels, guided = self.store.load_meta(uid)
-        self._tpl_cache[uid] = (key, now, samples, labels, guided)
-        return samples, labels, guided
+        pre_rs = [core._rootsift(de) for _, de in samples]
+        self._tpl_cache[uid] = (key, now, samples, labels, guided, pre_rs)
+        return samples, labels, guided, pre_rs
 
     def bump_hit_order(self, uid, idx, total):
         if idx < 0 or idx >= total:
@@ -274,24 +277,26 @@ class Daemon:
             self._tpl_cache.pop(uid, None)
             log.warning('uid %d locked out for %ds after %d failed verifies', uid, LOCKOUT, FAIL_MAX)
 
-    def adapt(self, uid, ft, score_):
+    def adapt(self, uid, ft, score_, finger=None):
         """Add a certain match that covers new area to the template (encrypted), within the caps."""
-        try:
-            samples, labels, guided = self.store.load_meta(uid)
-            if score_ >= core.ADAPT_NOVEL_MAX * len(ft[0]):
-                return                                    # mostly a repeat of something already enrolled
-            finger = labels[max(range(len(samples)), key=lambda i: core.inliers(ft, samples[i]))]
-            samples, labels, guided = samples + [ft], labels + [finger], guided + [False]
-            learned = [i for i in range(len(samples)) if labels[i] == finger and not guided[i]]
-            for i in reversed(learned[:-core.ADAPT_MAX_LEARNED] if len(learned) > core.ADAPT_MAX_LEARNED else []):
-                del samples[i], labels[i], guided[i]      # oldest learned of this finger go first
-            self.store.save(uid, samples, labels=labels, guided=guided)
-            self.invalidate_uid_cache(uid)
-            log.info('template learned a new area uid=%d finger=%r (guided %d + learned %d)', uid, finger,
-                     sum(1 for i in range(len(samples)) if labels[i] == finger and guided[i]),
-                     sum(1 for i in range(len(samples)) if labels[i] == finger and not guided[i]))
-        except Exception as e:
-            log.warning('template adaptation skipped: %s', e)
+        with self._adapt_lock:
+            try:
+                if score_ >= core.ADAPT_NOVEL_MAX * len(ft[0]):
+                    return                                    # mostly a repeat of something already enrolled
+                samples, labels, guided = self.store.load_meta(uid)
+                if finger is None or finger not in labels:
+                    finger = labels[max(range(len(samples)), key=lambda i: core.inliers(ft, samples[i]))]
+                samples, labels, guided = samples + [ft], labels + [finger], guided + [False]
+                learned = [i for i in range(len(samples)) if labels[i] == finger and not guided[i]]
+                for i in reversed(learned[:-core.ADAPT_MAX_LEARNED] if len(learned) > core.ADAPT_MAX_LEARNED else []):
+                    del samples[i], labels[i], guided[i]      # oldest learned of this finger go first
+                self.store.save(uid, samples, labels=labels, guided=guided)
+                self.invalidate_uid_cache(uid)
+                log.info('template learned a new area uid=%d finger=%r (guided %d + learned %d)', uid, finger,
+                         sum(1 for i in range(len(samples)) if labels[i] == finger and guided[i]),
+                         sum(1 for i in range(len(samples)) if labels[i] == finger and not guided[i]))
+            except Exception as e:
+                log.warning('template adaptation skipped: %s', e)
 
     def do_verify(self, uid, cap, tries, timeout, learn=True):
         block = self.policy_block(uid)
@@ -300,7 +305,7 @@ class Daemon:
             raise core.FPError(block)
         if self.rate_limited(uid):
             raise core.FPError('too many failed attempts; try again in a minute')
-        samples, labels, _ = self.load_meta_cached(uid)
+        samples, labels, _, pre_rs = self.load_meta_cached(uid)
         thr, method = self.threshold(), self.method()
         cap.take_blank()
         for i in range(tries):
@@ -317,7 +322,7 @@ class Daemon:
                 used = mos
             else:
                 best, best_idx, ok, matched_finger = core.score_fast(
-                    ft, samples, labels, thr, order=self._hit_order.get(uid))
+                    ft, samples, labels, thr, order=self._hit_order.get(uid), pre_rs=pre_rs)
                 mos = 0
                 used = best
             log.info('verify uid=%d try=%d/%d method=%s best=%d mosaic=%d threshold=%d keypoints=%d %s', uid,
@@ -326,8 +331,11 @@ class Daemon:
             if ok:
                 self.bump_hit_order(uid, best_idx, len(samples))
                 cap.emit({'event': 'matched', 'finger': matched_finger})
-                if learn and used >= core.ADAPT_FACTOR * thr:
-                    self.adapt(uid, ft, best)
+                if learn and used >= core.ADAPT_FACTOR * thr and used < core.ADAPT_NOVEL_MAX * len(ft[0]):
+                    if self.async_adapt:
+                        threading.Thread(target=self.adapt, args=(uid, ft, best, matched_finger), daemon=True).start()
+                    else:
+                        self.adapt(uid, ft, best, matched_finger)
                 return True, 'match', matched_finger
             cap.emit({'event': 'nomatch', 'msg': 'Not recognized - try again'})
             if self.rate_limited(uid) or uid in self.password_required:
@@ -710,7 +718,7 @@ def main():
         sys.exit('yogafpd must run as root (set YOGAFP_DEV=1 for development)')
     os.makedirs(DATA, mode=0o700, exist_ok=True)
     os.environ.setdefault('YOGAFP_VALIDITY_DIR', os.path.join(DATA, 'validity'))
-    d = Daemon()
+    d = Daemon(async_adapt=True)
     if os.path.exists(SOCK):
         os.unlink(SOCK)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -71,51 +71,22 @@ final class AppModel: ObservableObject {
     @Published var opPhase: Phase = .idle
     @Published var pieces: Int? = nil
 
-    // Live PAM / Auto-Assist floating Touch ID HUD
+    // Live PAM authentication HUD (sudo)
     @Published var authService: String? = nil
-    @Published var authIsAutoAssist = false
     @Published var authMessage = ""
     @Published var authMatchedFinger: String? = nil
     @Published var authPhase: Phase = .idle
 
-    // Hands-Free Auto-Assist for Apple Passwords / CoreAuthUI (macOS Login Keychain, zero plaintext on disk)
-    @Published var autoAssistEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(autoAssistEnabled, forKey: "autoAssistEnabled")
-            updateAutoAssistMonitor()
-        }
-    }
-    @Published var hasUnlockSecret = false
-    @Published var autoAssistStatus = ""
-
     private var activeCall: DaemonCall?
-    private var autoAssistCall: DaemonCall?
     private var watcher: DaemonCall?
-    private var autoAssistMonitor: AutoAssistMonitor?
 
     init() {
         if UserDefaults.standard.object(forKey: "keepInMenuBar") == nil {
             UserDefaults.standard.set(true, forKey: "keepInMenuBar")
         }
-        if UserDefaults.standard.object(forKey: "autoAssistEnabled") == nil {
-            UserDefaults.standard.set(true, forKey: "autoAssistEnabled")
-        }
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
-        self.autoAssistEnabled = UserDefaults.standard.bool(forKey: "autoAssistEnabled")
-        self.hasUnlockSecret = KeychainVault.hasUnlockSecret()
         refresh(checkIntegrations: true)
         startWatching()
-        self.autoAssistMonitor = AutoAssistMonitor(model: self)
-        updateAutoAssistMonitor()
-    }
-
-    private func updateAutoAssistMonitor() {
-        if autoAssistEnabled && hasUnlockSecret {
-            autoAssistMonitor?.start()
-        } else {
-            autoAssistMonitor?.stop()
-            cancelAutoAssistIfActive()
-        }
     }
 
     var statusLine: String {
@@ -223,7 +194,7 @@ final class AppModel: ObservableObject {
         watcher = w
         w.start(["op": "watch"], onEvent: { [weak self] ev in self?.handleWatchEvent(ev) }) { [weak self] _ in
             guard let self else { return }
-            if !self.authIsAutoAssist && self.authPhase != .idle {
+            if self.authPhase != .idle {
                 AuthPanel.hide()
                 self.authService = nil
                 self.authPhase = .idle
@@ -241,9 +212,6 @@ final class AppModel: ObservableObject {
         guard let svc = ev["auth"] as? String else { return }
         switch kind {
         case "auth_start":
-            // Privileged PAM / admin auth always takes precedence over casual Auto-Assist.
-            cancelAutoAssistIfActive(hideHUD: false)
-            authIsAutoAssist = false
             authService = svc
             authMatchedFinger = nil
             authPhase = .working
@@ -286,15 +254,6 @@ final class AppModel: ObservableObject {
     func usePassword() {
         authMessage = "Using password"
         DaemonCall().start(["op": "cancel_auth"], onEvent: { _ in }) { _ in }
-    }
-
-    func cancelCurrentHUD() {
-        if authIsAutoAssist {
-            autoAssistMonitor?.noteManualCancel()
-            cancelAutoAssistIfActive(hideHUD: true)
-        } else {
-            usePassword()
-        }
     }
 
     // MARK: - Inline Touch Test (Overview)
@@ -610,121 +569,6 @@ final class AppModel: ObservableObject {
         """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
-    }
-
-    // MARK: - Hands-Free Passwords / CoreAuthUI Auto-Assist (macOS Login Keychain)
-
-    func refreshUnlockSecret() {
-        hasUnlockSecret = KeychainVault.hasUnlockSecret()
-        updateAutoAssistMonitor()
-    }
-
-    func saveUnlockSecret(_ secret: String) {
-        guard !secret.isEmpty else { return }
-        if KeychainVault.saveUnlockSecret(secret) {
-            hasUnlockSecret = true
-            autoAssistStatus = "Saved in macOS Login Keychain. Open Passwords.app and rest your finger on the sensor."
-            updateAutoAssistMonitor()
-        } else {
-            autoAssistStatus = "Could not save unlock password to macOS Login Keychain."
-        }
-    }
-
-    func deleteUnlockSecret() {
-        _ = KeychainVault.deleteUnlockSecret()
-        hasUnlockSecret = false
-        autoAssistStatus = "Removed unlock password from macOS Login Keychain."
-        updateAutoAssistMonitor()
-    }
-
-    func cancelAutoAssistIfActive(hideHUD: Bool = true) {
-        guard autoAssistCall != nil || authIsAutoAssist else { return }
-        autoAssistCall?.cancel()
-        autoAssistCall = nil
-        if authIsAutoAssist {
-            authIsAutoAssist = false
-            authService = nil
-            authPhase = .idle
-            if hideHUD { AuthPanel.hide() }
-        }
-    }
-
-    /// Automatically arms the fingerprint sensor when Passwords.app / CoreAuthUI prompts to unlock,
-    /// or when invoked via ⌃⌥⌘F. On match, copies the Login Keychain password concealed for 10 s.
-    func armAutoAssist(appName: String, manualTrigger: Bool = false) {
-        guard online && sensorReady && enrolled && hasUnlockSecret else { return }
-        guard autoAssistCall == nil else { return }
-        if !manualTrigger && (authPhase == .working || opPhase == .working || testPhase == .working) { return }
-        if manualTrigger { cancelOperation() }
-
-        authIsAutoAssist = true
-        authService = appName
-        authMatchedFinger = nil
-        authPhase = .working
-        authMessage = "Touch fingerprint sensor to unlock"
-        AuthPanel.show(self)
-
-        let c = DaemonCall()
-        autoAssistCall = c
-        c.start(["op": "verify", "tries": 3], onEvent: { [weak self] ev in
-            guard let self, self.autoAssistCall === c else { return }
-            switch ev["event"] as? String {
-            case "lift": self.authMessage = (ev["msg"] as? String) ?? "Lift your finger"
-            case "place": self.authMessage = "Touch fingerprint sensor to unlock"
-            case "nomatch", "partial": self.authMessage = (ev["msg"] as? String) ?? "Try again"
-            case "matched":
-                self.authPhase = .success
-                self.authMatchedFinger = ev["finger"] as? String
-                self.authMessage = "Ready — press ⌘V + ⏎ (clears in 10s)"
-            default: break
-            }
-        }) { [weak self] r in
-            guard let self, self.autoAssistCall === c else { return }
-            self.autoAssistCall = nil
-            if r["ok"] as? Bool == true, r["match"] as? Bool == true {
-                if let secret = KeychainVault.loadUnlockSecret() {
-                    KeychainVault.copyConcealed(secret, clearAfterSeconds: 10)
-                    NSSound(named: NSSound.Name("Tink"))?.play()
-                    self.autoAssistMonitor?.noteUnlockSucceeded()
-                    self.authPhase = .success
-                    let fingerTag = self.authMatchedFinger.map { "\($0) · " } ?? ""
-                    self.authMessage = "\(fingerTag)Ready — press ⌘V + ⏎ (clears in 10s)"
-                    self.autoAssistStatus = "Unlocked for \(appName) — concealed clipboard auto-clears in 10 s."
-                } else {
-                    self.authPhase = .failure
-                    self.authMessage = "Unlock password not found in Keychain"
-                }
-                self.refresh(checkIntegrations: false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
-                    guard let self, self.authIsAutoAssist, self.autoAssistCall == nil else { return }
-                    AuthPanel.hide()
-                    self.authIsAutoAssist = false
-                    self.authService = nil
-                    self.authPhase = .idle
-                }
-            } else {
-                // Silent dismiss on cancellation or timeout so we never interrupt normal typing.
-                let err = (r["error"] as? String) ?? ""
-                let reason = (r["reason"] as? String) ?? ""
-                if err == "cancelled" || reason == "cancelled" || reason == "timeout" {
-                    AuthPanel.hide()
-                    self.authIsAutoAssist = false
-                    self.authService = nil
-                    self.authPhase = .idle
-                } else {
-                    self.authPhase = .failure
-                    self.authMessage = "Not recognized — type your password"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                        guard let self, self.authIsAutoAssist, self.autoAssistCall == nil else { return }
-                        AuthPanel.hide()
-                        self.authIsAutoAssist = false
-                        self.authService = nil
-                        self.authPhase = .idle
-                    }
-                }
-                self.refresh(checkIntegrations: false)
-            }
-        }
     }
 }
 

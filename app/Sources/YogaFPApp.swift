@@ -88,12 +88,6 @@ struct CompanionMenuView: View {
             model.runInlineTest()
         }
         .disabled(!model.online || !model.sensorReady || !model.enrolled)
-        if model.hasUnlockSecret {
-            Button("Unlock Password (Touch · ⌃⌥⌘F)") {
-                model.armAutoAssist(appName: "Unlock", manualTrigger: true)
-            }
-            .disabled(!model.online || !model.sensorReady || !model.enrolled)
-        }
         Divider()
         Button("Refresh Status") { model.refresh(checkIntegrations: true) }
         Button("Check for Updates…") { Updates.check() }

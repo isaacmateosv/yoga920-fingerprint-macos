@@ -1,6 +1,6 @@
 # Lenovo Yoga 920 fingerprint on macOS — Synaptics/Validity 06cb:0081
 
-**yoga-fp (v0.5.0)**: native macOS fingerprint authentication for `sudo`, **14 macOS admin dialogs**, and **hands-free Auto-Assist for Apple Passwords / Keychain Access** (plus `yogafp-askpass` for SSH/Git) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
+**yoga-fp (v0.5.0)**: native macOS fingerprint authentication for `sudo`, **11+ macOS admin dialogs**, and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
 
 Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a live Touch ID HUD), an `AuthorizationPlugin` (`YogaFPAuth.bundle`) covering installers, App Store, app helpers, Keychain Access, and System Settings, a **regular native macOS app** (`YogaFP.app`) with an optional menu-bar companion, and a one-command installer. Built on a patched [python-validity](https://github.com/uunicorn/python-validity) plus a host-side RootSIFT + orientation-checked RANSAC matcher, because this sensor's 2016 firmware cannot match fingerprints on-chip.
 
@@ -17,7 +17,7 @@ Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a
    ├── pam_yogafp.so      → sudo (via /etc/pam.d/sudo_local)
    ├── YogaFPAuth.bundle  → 14 macOS admin dialogs (App Store, Installers, helpers, System Settings, Keychain)
    ├── yogafp / yogafp-askpass CLI (SSH_ASKPASS / SUDO_ASKPASS backed by macOS Login Keychain)
-   └── YogaFP.app         → regular native Touch ID–style macOS app + hands-free Apple Passwords Auto-Assist
+   └── YogaFP.app         → regular native Touch ID–style macOS app & live sudo HUD
 ```
 
 * **Pairing / firmware:** the sensor is formatted with the 0090 partition layout (ROM 6.7 b164 has no signed

@@ -1,19 +1,9 @@
-// AuthHUD.swift — Non-activating floating Touch ID HUD for sudo/PAM and hands-free Passwords Auto-Assist.
+// AuthHUD.swift — Non-activating floating Touch ID HUD during live sudo/PAM prompts.
 import SwiftUI
 import AppKit
 
 struct AuthPanelView: View {
     @ObservedObject var model: AppModel
-
-    private var titleText: String {
-        if model.authIsAutoAssist {
-            return "Unlock \(model.authService ?? "Passwords")"
-        }
-        if model.authService == "admin" {
-            return "Administrator Authentication"
-        }
-        return "\(model.authService ?? "sudo") requires your fingerprint"
-    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -24,7 +14,7 @@ struct AuthPanelView: View {
                 .symbolEffect(.pulse, isActive: model.authPhase == .working)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(titleText)
+                Text(model.authService == "admin" ? "Administrator Authentication" : "\(model.authService ?? "sudo") requires your fingerprint")
                     .font(.headline)
                     .lineLimit(1)
                 Text(model.authMessage)
@@ -36,10 +26,8 @@ struct AuthPanelView: View {
             Spacer(minLength: 10)
 
             if model.authPhase == .working {
-                Button(model.authIsAutoAssist ? "Cancel" : "Use Password") {
-                    model.cancelCurrentHUD()
-                }
-                .keyboardShortcut(.cancelAction)
+                Button("Use Password") { model.usePassword() }
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)
@@ -66,6 +54,7 @@ final class AuthPanel {
             p.backgroundColor = .clear
             p.hasShadow = true
             p.hidesOnDeactivate = false
+            p.isReleasedWhenClosed = false
             p.contentView = NSHostingView(rootView: AuthPanelView(model: model))
             panel = p
         }
@@ -79,5 +68,7 @@ final class AuthPanel {
 
     @MainActor static func hide() {
         panel?.orderOut(nil)
+        panel?.close()
+        panel = nil
     }
 }
