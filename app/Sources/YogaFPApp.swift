@@ -88,6 +88,14 @@ struct CompanionMenuView: View {
             model.runInlineTest()
         }
         .disabled(!model.online || !model.sensorReady || !model.enrolled)
+        if !model.vaultLabels.isEmpty {
+            Menu("Quick Vault (Touch to Copy)") {
+                ForEach(model.vaultLabels, id: \.self) { label in
+                    Button(label) { model.touchToCopyVaultSecret(label: label) }
+                }
+            }
+            .disabled(!model.online || !model.sensorReady || !model.enrolled || model.vaultBusy)
+        }
         Divider()
         Button("Refresh Status") { model.refresh(checkIntegrations: true) }
         Button("Check for Updates…") { Updates.check() }

@@ -13,6 +13,7 @@ enum Phase: Equatable {
 enum SidebarSection: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case fingerprints = "Fingerprints"
+    case vault = "Quick Vault"
     case integrations = "Integrations & Security"
     case activity = "Activity & Diagnostics"
 
@@ -22,6 +23,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return "touchid"
         case .fingerprints: return "hand.raised.fingers.spread"
+        case .vault: return "key.fill"
         case .integrations: return "lock.shield"
         case .activity: return "clock.arrow.circlepath"
         }

@@ -21,6 +21,7 @@ DATA="/Library/Application Support/yoga-fp"
 PAMDIR=/usr/local/lib/pam
 PAMMOD="$PAMDIR/pam_yogafp.so"
 BIN=/usr/local/bin/yogafp
+ASKPASS_BIN=/usr/local/bin/yogafp-askpass
 LABEL=com.yogafp.yogafpd
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 SOCK=/var/run/yogafpd.sock
@@ -35,6 +36,8 @@ AUTHDB_BACKUP="$DATA/authdb-backup"
 # carries no password, so those panes must keep the standard password dialog.
 # Not system.preferences: loginwindow evaluates it non-interactively during login (FileVault auto-login).
 ADMIN_RIGHTS=(system.privilege.admin system.install.software
+              com.apple.ServiceManagement.blesshelper system.keychain.modify
+              com.apple.trust-settings.admin com.apple.Safari.allow-apple-events-to-run-javascript
               system.preferences.network system.preferences.sharing system.preferences.datetime
               system.preferences.energysaver system.preferences.printing system.preferences.startupdisk
               system.preferences.timemachine)
@@ -217,6 +220,11 @@ cmd_install() {
 exec "$PREFIX/runtime/bin/python3" -I "$PREFIX/yogafp/cli.py" "\$@"
 EOF
   chmod 755 "$BIN"; chown root:wheel "$BIN"
+  cat > "$ASKPASS_BIN" <<EOF
+#!/bin/sh
+exec "$PREFIX/runtime/bin/python3" -I "$PREFIX/yogafp/askpass.py" "\$@"
+EOF
+  chmod 755 "$ASKPASS_BIN"; chown root:wheel "$ASKPASS_BIN"
 
   if [[ -d "$AUTHPLUGIN" ]]; then          # admin-dialog plugin already in use: refresh it with this version
     say "Authorization plugin: updating $AUTHPLUGIN"
@@ -313,7 +321,7 @@ cmd_uninstall() {
   cmd_disable_admin                      # and never leave admin dialogs pointing at a missing plugin
   launchctl bootout system/$LABEL 2>/dev/null || true
   pkill -x YogaFP 2>/dev/null || true
-  rm -f "$PLIST" "$BIN" "$PAMMOD" "$CHECK_SVC" "$SOCK"; rm -rf "$APP" "$AUTHPLUGIN"
+  rm -f "$PLIST" "$BIN" "$ASKPASS_BIN" "$PAMMOD" "$CHECK_SVC" "$SOCK"; rm -rf "$APP" "$AUTHPLUGIN"
   rm -rf "$PREFIX" /usr/local/share/yoga-fp-installer
   pkgutil --forget com.yogafp.pkg >/dev/null 2>&1 || true     # package receipt, if installed from the .pkg
   if [[ "${1:-}" == --purge ]]; then

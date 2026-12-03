@@ -77,6 +77,11 @@ final class AppModel: ObservableObject {
     @Published var authMatchedFinger: String? = nil
     @Published var authPhase: Phase = .idle
 
+    // Keychain Quick Vault (macOS Login Keychain, com.yogafp.vault)
+    @Published var vaultLabels: [String] = []
+    @Published var vaultBusy = false
+    @Published var vaultStatus = ""
+
     private var activeCall: DaemonCall?
     private var watcher: DaemonCall?
 
@@ -85,6 +90,7 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(true, forKey: "keepInMenuBar")
         }
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
+        self.vaultLabels = KeychainVault.listLabels()
         refresh(checkIntegrations: true)
         startWatching()
     }
@@ -563,6 +569,85 @@ final class AppModel: ObservableObject {
         """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
+    }
+
+    // MARK: - Keychain Quick Vault (fingerprint-gated concealed clipboard copy)
+
+    func refreshVault() {
+        vaultLabels = KeychainVault.listLabels()
+    }
+
+    func saveVaultSecret(label: String, secret: String) {
+        let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !secret.isEmpty else { return }
+        if KeychainVault.save(label: clean, secret: secret) {
+            vaultStatus = "Saved \"\(clean)\" in macOS Login Keychain."
+            refreshVault()
+        } else {
+            vaultStatus = "Could not save \"\(clean)\" to Login Keychain."
+        }
+    }
+
+    func deleteVaultSecret(label: String) {
+        if KeychainVault.delete(label: label) {
+            vaultStatus = "Deleted \"\(label)\" from Login Keychain."
+            refreshVault()
+        }
+    }
+
+    /// Requires a live root-daemon fingerprint match before reading from Login Keychain & copying concealed (auto-clears in 15 s).
+    func touchToCopyVaultSecret(label: String) {
+        guard online && sensorReady && enrolled && !vaultBusy else { return }
+        cancelOperation()
+        vaultBusy = true
+        vaultStatus = "Touch the sensor to copy \"\(label)\"…"
+        authService = "Quick Vault · \(label)"
+        authMatchedFinger = nil
+        authPhase = .working
+        authMessage = "Touch the fingerprint sensor"
+        AuthPanel.show(self)
+
+        let c = DaemonCall()
+        activeCall = c
+        c.start(["op": "verify", "tries": 3], onEvent: { [weak self] ev in
+            guard let self else { return }
+            switch ev["event"] as? String {
+            case "lift": self.authMessage = (ev["msg"] as? String) ?? "Lift your finger"
+            case "place": self.authMessage = "Touch the fingerprint sensor"
+            case "nomatch", "partial": self.authMessage = (ev["msg"] as? String) ?? "Try again"
+            case "matched":
+                self.authPhase = .success
+                self.authMatchedFinger = ev["finger"] as? String
+                self.authMessage = "Copied (auto-clears in 15s)"
+            default: break
+            }
+        }) { [weak self] r in
+            guard let self else { return }
+            self.activeCall = nil
+            self.vaultBusy = false
+            if r["ok"] as? Bool == true, r["match"] as? Bool == true {
+                if let secret = KeychainVault.load(label: label) {
+                    KeychainVault.copyConcealed(secret, clearAfterSeconds: 15)
+                    self.authPhase = .success
+                    self.authMessage = "Copied \"\(label)\" (clears in 15s)"
+                    self.vaultStatus = "Copied \"\(label)\" to concealed clipboard (auto-clears in 15s)."
+                } else {
+                    self.authPhase = .failure
+                    self.authMessage = "Secret not found in Keychain"
+                    self.vaultStatus = "Could not read \"\(label)\" from Login Keychain."
+                }
+            } else {
+                self.authPhase = .failure
+                self.authMessage = (r["error"] as? String) ?? "Fingerprint not recognized"
+                self.vaultStatus = "Cancelled or not recognized."
+            }
+            self.refresh(checkIntegrations: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                AuthPanel.hide()
+                self?.authService = nil
+                self?.authPhase = .idle
+            }
+        }
     }
 }
 

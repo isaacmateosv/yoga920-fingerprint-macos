@@ -35,6 +35,8 @@ struct MainWindowView: View {
                     OverviewPane(model: model)
                 case .fingerprints:
                     FingerprintsPane(model: model)
+                case .vault:
+                    QuickVaultPane(model: model)
                 case .integrations:
                     IntegrationsPane(model: model)
                 case .activity:
@@ -375,6 +377,124 @@ struct FingerCard: View {
     }
 }
 
+// MARK: - Quick Vault Pane (Secure macOS Login Keychain + ASKPASS)
+
+struct QuickVaultPane: View {
+    @ObservedObject var model: AppModel
+    @State private var adding = false
+    @State private var labelDraft = ""
+    @State private var secretDraft = ""
+    @State private var copiedEnv = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Quick Vault").font(.title2).bold()
+                        Text("Store passphrases in your macOS Login Keychain and copy them anywhere with a fingerprint touch (auto-clears in 15 s).")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        adding.toggle()
+                        labelDraft = ""
+                        secretDraft = ""
+                    } label: {
+                        Label("Add Secret", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                if adding {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Store in macOS Login Keychain (com.yogafp.vault)").font(.headline)
+                        TextField("Label (e.g. SSH Key, Mac Login, Work VPN)", text: $labelDraft)
+                            .textFieldStyle(.roundedBorder)
+                        SecureField("Secret / passphrase", text: $secretDraft)
+                            .textFieldStyle(.roundedBorder)
+                        HStack {
+                            Button("Save to Keychain") {
+                                model.saveVaultSecret(label: labelDraft, secret: secretDraft)
+                                labelDraft = ""
+                                secretDraft = ""
+                                adding = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(labelDraft.trimmingCharacters(in: .whitespaces).isEmpty || secretDraft.isEmpty)
+                            Button("Cancel") {
+                                secretDraft = ""
+                                adding = false
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if !model.vaultStatus.isEmpty {
+                    Text(model.vaultStatus)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Saved Keychain Items").font(.headline)
+                    if model.vaultLabels.isEmpty {
+                        Text("No secrets stored yet. Add one above to copy it with a fingerprint touch from here or the menu bar — ideal for Passwords, SSH keys, or VPN prompts.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(model.vaultLabels, id: \.self) { label in
+                            HStack(spacing: 12) {
+                                Image(systemName: "key.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                Text(label).font(.body.weight(.medium))
+                                Spacer()
+                                Button("Touch to Copy") {
+                                    model.touchToCopyVaultSecret(label: label)
+                                }
+                                .disabled(!model.online || !model.sensorReady || !model.enrolled || model.vaultBusy)
+                                Button(role: .destructive) {
+                                    model.deleteVaultSecret(label: label)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .help("Delete \(label)")
+                            }
+                            if label != model.vaultLabels.last { Divider() }
+                        }
+                    }
+                }
+                .padding(16)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("CLI / SSH_ASKPASS / SUDO_ASKPASS Helper", systemImage: "terminal")
+                            .font(.headline)
+                        Spacer()
+                        Button(copiedEnv ? "Copied ✓" : "Copy Export") {
+                            let snippet = "export SSH_ASKPASS=/usr/local/bin/yogafp-askpass SSH_ASKPASS_REQUIRE=force YOGAFP_SECRET=\"SSH Key\""
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(snippet, forType: .string)
+                            copiedEnv = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedEnv = false }
+                        }
+                        .controlSize(.small)
+                    }
+                    Text("Use /usr/local/bin/yogafp-askpass with SSH, Git, or scripts to unlock keys with your fingerprint. Zero plaintext is ever written to disk — secrets live solely inside your encrypted macOS Login Keychain.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .padding(24)
+        }
+        .onAppear { model.refreshVault() }
+    }
+}
+
 // MARK: - Integrations & Security Pane
 
 struct IntegrationsPane: View {
@@ -384,8 +504,8 @@ struct IntegrationsPane: View {
     @State private var syncedConfig = false
 
     private let coveredRights = [
-        "App Store", "Installers", "Admin Prompts", "Network", "Sharing",
-        "Date & Time", "Energy", "Printing", "Startup Disk", "Time Machine"
+        "App Store", "Installers", "Admin Prompts", "App Helpers", "System Keychain", "Cert Trust",
+        "Safari Events", "Network", "Sharing", "Date & Time", "Energy", "Printing", "Startup Disk", "Time Machine"
     ]
 
     var body: some View {

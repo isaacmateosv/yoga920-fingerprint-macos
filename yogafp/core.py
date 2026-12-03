@@ -186,13 +186,23 @@ def features(diff):
     return kp, desc.astype(np.float32)
 
 
+ORIENT_MAX_DEG = 30.0   # max ridge-angle deviation for a rigid RANSAC inlier (crushes random impostor matches)
+
+
+def _rootsift(desc):
+    """RootSIFT (L1-normalize + sqrt): Hellinger kernel over SIFT histograms; works on existing templates."""
+    s = desc.sum(axis=1, keepdims=True)
+    return np.sqrt(desc / np.maximum(s, 1e-7)).astype(np.float32)
+
+
 def align(a, b):
     """Match features a against b. Returns (inlier count, 2x3 similarity transform a->b or None)."""
     (kpa, da), (kpb, db) = a, b
     if len(da) < 2 or len(db) < 2:
         return 0, None
-    good = [m for m, n in (p for p in _bf.knnMatch(da, db, k=2) if len(p) == 2)
-            if m.distance < 0.75 * n.distance]
+    ra, rb = _rootsift(da), _rootsift(db)
+    good = [m for m, n in (p for p in _bf.knnMatch(ra, rb, k=2) if len(p) == 2)
+            if m.distance < 0.78 * n.distance]
     if len(good) < 4:
         return len(good) // 2, None
     src = np.float32([kpa[m.queryIdx][:2] for m in good])
@@ -203,7 +213,17 @@ def align(a, b):
     s = float(np.hypot(M[0, 0], M[1, 0]))
     if not (0.8 < s < 1.25):            # same sensor, same scale: reject implausible transforms
         return 0, None
-    return int(mask.sum()), M
+    # Orientation consistency: a real rigid match rotates every ridge angle by atan2(M[1,0], M[0,0]).
+    rot = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+    inlier_count = 0
+    for idx, keep in enumerate(mask.ravel()):
+        if not keep:
+            continue
+        m = good[idx]
+        ang_diff = ((float(kpb[m.trainIdx][3]) - float(kpa[m.queryIdx][3]) - rot + 180.0) % 360.0) - 180.0
+        if abs(ang_diff) <= ORIENT_MAX_DEG:
+            inlier_count += 1
+    return inlier_count, M
 
 
 def inliers(a, b):
@@ -281,6 +301,40 @@ def score_mosaic(probe, clusters):
 def score(probe, samples):
     sc = sorted((inliers(probe, s) for s in samples), reverse=True)
     return (sc[0] if sc else 0), sc[:3]
+
+
+def score_fast(probe, samples, labels, threshold, order=None):
+    """MRU-ordered match with early exit on clear matches and multi-sample consensus.
+    Returns (best_score, best_index, consensus_ok, consensus_finger)."""
+    n = len(samples)
+    if n == 0:
+        return 0, -1, False, None
+    idxs = list(order) if order is not None else list(range(n))
+    seen = set(idxs)
+    idxs.extend(i for i in range(n) if i not in seen)
+    early_stop = max(int(ADAPT_FACTOR * threshold), threshold + 10)
+    support_floor = max(threshold - 3, 6)
+    best_sc, best_i = 0, -1
+    support = {}            # finger_label -> count of samples >= support_floor
+    for i in idxs:
+        if i < 0 or i >= n:
+            continue
+        sc = inliers(probe, samples[i])
+        if sc > best_sc:
+            best_sc, best_i = sc, i
+        if sc >= support_floor:
+            lbl = labels[i]
+            support[lbl] = support.get(lbl, 0) + 1
+        if sc >= early_stop:
+            return best_sc, best_i, True, labels[i]
+    if best_sc >= threshold and best_i >= 0:
+        return best_sc, best_i, True, labels[best_i]
+    # Borderline dry/shifted press: 3+ independent poses of the same finger agreeing with orientation-checked RootSIFT.
+    if best_i >= 0 and best_sc >= max(threshold - 2, 7):
+        lbl = labels[best_i]
+        if support.get(lbl, 0) >= 3:
+            return best_sc, best_i, True, lbl
+    return best_sc, best_i, False, None
 
 
 # ---------------------------------------------------------------- sensor
@@ -406,6 +460,12 @@ class Capture:
         """trusted=True (enrollment start, user was told to lift) may (re)write the stored reference."""
         self.emit({'event': 'lift', 'msg': 'Keep your finger off the sensor'})
         ref = self._ref()
+        # Fast path on verify: if 1 grab matches the stored no-finger reference, start listening immediately (~250 ms faster).
+        if not trusted and ref is not None:
+            f0 = self.grab()
+            if ref.shape == f0.shape and contrast(f0, ref) < FINGER_OFF:
+                self.blank = f0
+                return
         warned = False
         for _ in range(80):
             fr = [self.grab() for _ in range(3)]
@@ -444,7 +504,15 @@ class Capture:
                     settled = (abs(c2 - c1) < 0.08 * c2 and abs(c1 - c0) < 0.12 * c2
                                and contrast(f2, f1) < 0.25 * c2)
                     if settled:
-                        avg = np.mean([f1, f2] + [self.grab() for _ in range(2)], axis=0)
+                        frames = [f1, f2]
+                        for _ in range(2):
+                            g = self.grab()
+                            # Anti-lift guard: ignore trailing frames if the user already started lifting.
+                            if contrast(g, self.blank) >= 0.85 * c2:
+                                frames.append(g)
+                            else:
+                                break
+                        avg = np.mean(frames, axis=0)
                         return avg - self.blank
             else:
                 hist = []
