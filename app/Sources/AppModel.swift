@@ -82,6 +82,14 @@ final class AppModel: ObservableObject {
 
     private var activeCall: DaemonCall?
     private var watcher: DaemonCall?
+    private var watchReconnectWork: DispatchWorkItem?
+    private var wakeObserver: NSObjectProtocol?
+    private var authGeneration: UInt64 = 0
+    private var authId: Int? = nil
+    private var authStartedAt: Date? = nil
+    private var authHideWork: DispatchWorkItem?
+    private var authWatchdogTimer: DispatchSourceTimer?
+    private var authActivity: NSObjectProtocol?
 
     init() {
         if UserDefaults.standard.object(forKey: "keepInMenuBar") == nil {
@@ -89,6 +97,16 @@ final class AppModel: ObservableObject {
         }
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
         touchFill.appModel = self
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.dismissAuthHUD()
+                self.refresh(checkIntegrations: false)
+                self.startWatching()
+            }
+        }
         refresh(checkIntegrations: true)
         startWatching()
     }
@@ -146,7 +164,7 @@ final class AppModel: ObservableObject {
             }
         }
 
-        DaemonCall().start(["op": "status"], onEvent: { _ in }) { [weak self] r in
+        DaemonCall().start(["op": "status"], readTimeout: 5.0, onEvent: { _ in }) { [weak self] r in
             guard let self else { return }
             self.online = r["offline"] as? Bool != true && r["ok"] as? Bool == true
             self.daemonVersion = r["version"] as? String ?? ""
@@ -194,18 +212,102 @@ final class AppModel: ObservableObject {
     // MARK: - Daemon event stream
 
     func startWatching() {
+        watchReconnectWork?.cancel()
+        watchReconnectWork = nil
         watcher?.cancel()
         let w = DaemonCall()
         watcher = w
-        w.start(["op": "watch"], onEvent: { [weak self] ev in self?.handleWatchEvent(ev) }) { [weak self] _ in
-            guard let self else { return }
-            if self.authPhase != .idle {
-                AuthPanel.hide()
-                self.authService = nil
-                self.authPhase = .idle
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startWatching() }
+        w.start(["op": "watch"], onEvent: { [weak self] ev in
+            guard let self, self.watcher === w else { return }
+            self.handleWatchEvent(ev)
+        }) { [weak self] _ in
+            guard let self, self.watcher === w else { return }
+            // Daemon stopped or stream dropped: never leave a stale HUD on screen.
+            self.dismissAuthHUD()
+            let retry = DispatchWorkItem { [weak self] in self?.startWatching() }
+            self.watchReconnectWork = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: retry)
         }
+    }
+
+    private func beginAuthActivity() {
+        if authActivity == nil {
+            authActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "Active Touch ID authentication HUD"
+            )
+        }
+    }
+
+    private func endAuthActivity() {
+        if let act = authActivity {
+            ProcessInfo.processInfo.endActivity(act)
+            authActivity = nil
+        }
+    }
+
+    private func stopAuthWatchdog() {
+        authWatchdogTimer?.cancel()
+        authWatchdogTimer = nil
+    }
+
+    /// Lightweight self-healing watchdog: runs ONLY while the sudo HUD is actively visible (zero idle polling).
+    /// Guarantees the HUD can never stay frozen on screen if a stream event is missed or the daemon restarts.
+    private func startAuthWatchdog(generation: UInt64, expectedId: Int?) {
+        stopAuthWatchdog()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.5, repeating: 1.5, leeway: .milliseconds(150))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.authGeneration == generation,
+                  self.authPhase == .working,
+                  AuthPanel.isVisible else {
+                self.stopAuthWatchdog()
+                return
+            }
+            if let started = self.authStartedAt, Date().timeIntervalSince(started) > 45.0 {
+                self.dismissAuthHUD()
+                return
+            }
+            DaemonCall().start(["op": "status"], readTimeout: 2.0, onEvent: { _ in }) { [weak self] r in
+                guard let self,
+                      self.authGeneration == generation,
+                      self.authPhase == .working else { return }
+                let ok = r["offline"] as? Bool != true && r["ok"] as? Bool == true
+                let active = r["auth_active"] as? Bool ?? false
+                let liveId = r["auth_id"] as? Int
+                let idMismatch = expectedId != nil && liveId != expectedId
+                if !ok || !active || idMismatch {
+                    self.dismissAuthHUD()
+                    self.refresh(checkIntegrations: false)
+                }
+            }
+        }
+        authWatchdogTimer = timer
+        timer.resume()
+    }
+
+    private func scheduleAuthHide(after delay: TimeInterval, generation: UInt64) {
+        authHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.authGeneration == generation else { return }
+            self.dismissAuthHUD()
+        }
+        authHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func dismissAuthHUD() {
+        authHideWork?.cancel()
+        authHideWork = nil
+        stopAuthWatchdog()
+        endAuthActivity()
+        AuthPanel.hide()
+        authService = nil
+        authMatchedFinger = nil
+        authId = nil
+        authStartedAt = nil
+        authPhase = .idle
     }
 
     private func handleWatchEvent(_ ev: [String: Any]) {
@@ -215,25 +317,46 @@ final class AppModel: ObservableObject {
             return
         }
         guard let svc = ev["auth"] as? String else { return }
+        let evId = ev["auth_id"] as? Int
+        if kind != "auth_start", let curId = authId, let evId, evId != curId {
+            return
+        }
         switch kind {
         case "auth_start":
+            authHideWork?.cancel()
+            authHideWork = nil
+            authGeneration &+= 1
+            let gen = authGeneration
+            authId = evId
+            authStartedAt = Date()
             if touchFill.phase != .idle { touchFill.cancel() }
+            beginAuthActivity()
             authService = svc
             authMatchedFinger = nil
             authPhase = .working
             authMessage = "Touch the fingerprint sensor"
             AuthPanel.show(self)
+            startAuthWatchdog(generation: gen, expectedId: evId)
         case "lift":
+            if !AuthPanel.isVisible { AuthPanel.show(self) }
             authMessage = (ev["msg"] as? String) ?? "Lift your finger"
+            AuthPanel.refreshDisplay()
         case "place":
+            if !AuthPanel.isVisible { AuthPanel.show(self) }
             authMessage = "Touch the fingerprint sensor"
+            AuthPanel.refreshDisplay()
         case "nomatch", "partial":
+            if !AuthPanel.isVisible { AuthPanel.show(self) }
             authMessage = (ev["msg"] as? String) ?? "Try again"
+            AuthPanel.refreshDisplay()
         case "matched":
+            stopAuthWatchdog()
             authPhase = .success
             authMatchedFinger = ev["finger"] as? String
             authMessage = authMatchedFinger.map { "Recognized · \($0)" } ?? "Recognized"
+            AuthPanel.refreshDisplay()
         case "auth_end":
+            stopAuthWatchdog()
             let r = ev["result"] as? String ?? ""
             if r == "match" {
                 authPhase = .success
@@ -246,20 +369,27 @@ final class AppModel: ObservableObject {
                 authPhase = .failure
                 authMessage = r == "timeout" ? "Timed out — use your password" : "Not recognized — use your password"
             }
+            AuthPanel.refreshDisplay()
             refresh(checkIntegrations: false)
-            DispatchQueue.main.asyncAfter(deadline: .now() + (r == "match" ? 0.9 : 1.6)) { [weak self] in
-                AuthPanel.hide()
-                self?.authService = nil
-                self?.authPhase = .idle
-            }
+            let delay: TimeInterval = (r == "match") ? 0.65 : (r == "cancelled" ? 0.18 : 1.4)
+            scheduleAuthHide(after: delay, generation: authGeneration)
         default:
             break
         }
     }
 
     func usePassword() {
+        let gen = authGeneration
         authMessage = "Using password"
-        DaemonCall().start(["op": "cancel_auth"], onEvent: { _ in }) { _ in }
+        AuthPanel.refreshDisplay()
+        DaemonCall().start(["op": "cancel_auth"], readTimeout: 2.0, onEvent: { _ in }) { [weak self] r in
+            guard let self, self.authGeneration == gen else { return }
+            if r["cancelled"] as? Bool != true {
+                self.dismissAuthHUD()
+            } else {
+                self.scheduleAuthHide(after: 1.5, generation: gen)
+            }
+        }
     }
 
     // MARK: - Inline Touch Test (Overview)

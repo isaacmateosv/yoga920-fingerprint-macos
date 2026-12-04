@@ -63,7 +63,8 @@ class Daemon:
         self.locked_until = {}
         self.watchers = {}         # id -> (uid, emit)
         self.wlock = threading.Lock()
-        self.auth = None           # running PAM verify: {'uid', 'service', 'cancel': Event}
+        self.auth = None           # running PAM verify: {'id', 'uid', 'service', 'cancel': Event}
+        self._auth_seq = 0
         self._ui_cancel = None     # running non-privileged verify cancel Event (preemptible by sudo/admin)
         self._mosaics = {}         # uid -> (template mtime, clusters)
         self._meta_cache = {}      # uid -> (template key, finger_names, finger_details)
@@ -359,6 +360,8 @@ class Daemon:
             lp = self.last_password(uid)
             recent_fails = [t for t in self.fails.get(uid, []) if now - t < FAIL_WINDOW]
             lock_rem = max(0, int(self.locked_until.get(uid, 0) - now))
+            a = self.auth
+            auth_active = bool(a and (is_root or a['uid'] == uid))
             return {'version': VERSION, 'uid': uid, 'enrolled': bool(names), 'threshold': self.threshold(),
                     'method': self.method(), 'threshold_min': dict(core.THRESHOLD_MIN),
                     'max_fingers': core.MAX_FINGERS, 'password_needed': self.policy_block(uid),
@@ -369,6 +372,9 @@ class Daemon:
                     'fingers': names, 'finger_details': details,
                     'history': list(self.history.get(uid, [])[:15]),
                     'sensor_present': self.sensor_present_cached(), 'sensor_ready': bool(s and s.ready),
+                    'auth_active': auth_active,
+                    'auth_id': (a['id'] if auth_active else None),
+                    'auth_service': (a['service'] if auth_active else None),
                     'grant': self.grants.get(uid, 0) > time.time()}
 
         if op == 'history':
@@ -380,6 +386,9 @@ class Daemon:
                 self.watchers[wid] = (uid, emit)
             try:
                 emit({'event': 'watching'})
+                a = self.auth
+                if a and (uid == 0 or a['uid'] == uid):
+                    emit({'event': 'auth_start', 'auth': a['service'], 'auth_id': a['id']})
                 while not cancelled():
                     time.sleep(0.5)
             finally:
@@ -528,14 +537,16 @@ class Daemon:
                     return {'match': ok, 'reason': why, **({'finger': matched} if matched else {})}
                 # PAM authentication (e.g. sudo): mirror progress to the user's menu bar app, allow cancel.
                 cancel = threading.Event()
-                self.auth = {'uid': uid, 'service': service, 'cancel': cancel}
+                self._auth_seq += 1
+                auth_id = self._auth_seq
+                self.auth = {'id': auth_id, 'uid': uid, 'service': service, 'cancel': cancel}
 
                 def emit2(ev):
                     emit(ev)
-                    self.broadcast(uid, {**ev, 'auth': service})
+                    self.broadcast(uid, {**ev, 'auth': service, 'auth_id': auth_id})
                 cap2 = core.Capture(sensor, emit2, lambda: cancelled() or cancel.is_set(),
                                     ref_path=os.path.join(self.store.root, 'blank-ref.npy'))
-                self.broadcast(uid, {'event': 'auth_start', 'auth': service})
+                self.broadcast(uid, {'event': 'auth_start', 'auth': service, 'auth_id': auth_id})
                 result = 'error'
                 matched = None
                 try:
@@ -553,7 +564,7 @@ class Daemon:
                     raise
                 finally:
                     self.auth = None
-                    end_ev = {'event': 'auth_end', 'auth': service, 'result': result}
+                    end_ev = {'event': 'auth_end', 'auth': service, 'auth_id': auth_id, 'result': result}
                     if matched:
                         end_ev['finger'] = matched
                     self.broadcast(uid, end_ev)
@@ -672,10 +683,16 @@ class Daemon:
                 return
             payload = (json.dumps(obj) + '\n').encode()
             with write_lock:
+                if closed['v']:
+                    return
                 try:
                     conn.sendall(payload)
                 except OSError:
                     closed['v'] = True
+                    try:
+                        conn.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
 
         def cancelled():
             if closed['v']:
@@ -695,6 +712,8 @@ class Daemon:
         try:
             line = f.readline(4096)
             req = json.loads(line or b'{}')
+            if req.get('op') == 'watch':
+                conn.settimeout(2.0)   # a stalled watcher must never block broadcast/verify
             quiet = req.get('op') in ('status', 'watch', 'cancel_auth')
             (log.debug if quiet else log.info)('request op=%s caller_uid=%d pid=%d', req.get('op'), caller, pid)
             res = self.handle(req, caller, emit, cancelled)
@@ -707,6 +726,10 @@ class Daemon:
             log.exception('internal error')
             emit({'done': True, 'ok': False, 'error': 'internal error: %s' % type(e).__name__})
         finally:
+            try:
+                f.close()
+            except OSError:
+                pass
             try:
                 conn.close()
             except OSError:
@@ -727,7 +750,16 @@ def main():
     srv.bind(SOCK)                     # 0666: any local user may connect; identity is checked per request
     os.umask(old)
     srv.listen(8)
-    signal.signal(signal.SIGTERM, lambda *a: (srv.close(), sys.exit(0)))
+    def _on_term(*_a):
+        a = d.auth
+        if a:
+            d.broadcast(a['uid'], {'event': 'auth_end', 'auth': a['service'], 'auth_id': a['id'], 'result': 'cancelled'})
+        try:
+            srv.close()
+        except OSError:
+            pass
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, _on_term)
     log.info('yogafpd %s listening on %s', VERSION, SOCK)
     try:
         d.get_sensor().open()

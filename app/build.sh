@@ -24,10 +24,11 @@ cat > "$OUT/Contents/Info.plist" <<'EOF'
   <key>CFBundleExecutable</key><string>YogaFP</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.5.4</string>
-  <key>CFBundleVersion</key><string>9</string>
+  <key>CFBundleShortVersionString</key><string>0.5.5</string>
+  <key>CFBundleVersion</key><string>10</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSAppSleepDisabled</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSAppleEventsUsageDescription</key><string>YogaFP asks for administrator approval to enroll a fingerprint or update settings.</string>
 </dict></plist>

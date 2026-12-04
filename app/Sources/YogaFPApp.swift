@@ -1,6 +1,7 @@
 // YogaFPApp.swift — Regular macOS app with dynamic Dock/menu-bar companion lifecycle.
 import SwiftUI
 import AppKit
+import Darwin
 
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
@@ -48,15 +49,32 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
+    private var didInitialLaunchOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Never die on SIGPIPE if yogafpd restarts mid-request.
+        signal(SIGPIPE, SIG_IGN)
         let startHidden = CommandLine.arguments.contains("--background")
         if startHidden {
+            didInitialLaunchOpen = true
             Task { @MainActor in NSApp.setActivationPolicy(.accessory) }
         } else {
             Task { @MainActor in
-                if let m = self.model { MainWindowController.shared.open(model: m) }
+                self.openInitialWindowIfNeeded()
             }
+        }
+    }
+
+    @MainActor func attachModel(_ m: AppModel) {
+        self.model = m
+        openInitialWindowIfNeeded()
+    }
+
+    @MainActor private func openInitialWindowIfNeeded() {
+        guard !didInitialLaunchOpen, let m = model else { return }
+        didInitialLaunchOpen = true
+        if !CommandLine.arguments.contains("--background") {
+            MainWindowController.shared.open(model: m)
         }
     }
 
@@ -115,10 +133,7 @@ struct YogaFPApp: App {
         } label: {
             Image(systemName: model.menuBarSymbol)
                 .onAppear {
-                    delegate.model = model
-                    if !CommandLine.arguments.contains("--background") {
-                        MainWindowController.shared.open(model: model)
-                    }
+                    delegate.attachModel(model)
                 }
         }
     }

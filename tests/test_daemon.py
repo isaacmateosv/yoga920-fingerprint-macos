@@ -156,15 +156,27 @@ def run():
     check('PAM verify for sudo matches (%s)' % r, r['ok'] and r['match'])
     kinds = [e.get('event') for e in got]
     check('watcher saw auth_start..matched..auth_end %s' % kinds, kinds[:2] == ['watching', 'auth_start'] and 'matched' in kinds and kinds[-1] == 'auth_end')
+    auth_ids = {e.get('auth_id') for e in got if e.get('auth') == 'sudo'}
+    check('all PAM watch events share a single auth_id (%s)' % auth_ids, len(auth_ids) == 1 and next(iter(auth_ids)) is not None)
+    check('status reports auth_active=False after verify', not call({'op': 'status'}, me)['auth_active'])
     check('other user\'s watcher saw nothing of it', [e.get('event') for e in other_got] == ['watching'])
-    # cancel: start a PAM verify with no finger, cancel from the user after 1 s
+    # cancel: start a PAM verify with no finger, check status auth_active + late watcher, then cancel from the user
     fs.queue.clear()
     res = {}
     t = _th.Thread(target=lambda: res.update(call({'op': 'verify', 'uid': me, 'service': 'sudo', 'timeout': 8}, 0)))
     t.start(); time.sleep(1.0)
+    st_live = call({'op': 'status'}, me)
+    check('status reports auth_active=True with auth_id during live sudo',
+          st_live['auth_active'] and st_live['auth_service'] == 'sudo' and st_live['auth_id'] is not None)
+    late_got, late_stop = [], {'v': False}
+    w_late = _th.Thread(target=lambda: d.handle({'op': 'watch'}, me, late_got.append, lambda: late_stop['v']))
+    w_late.start(); time.sleep(0.25)
+    check('late watcher joining mid-auth immediately sees auth_start',
+          [e.get('event') for e in late_got[:2]] == ['watching', 'auth_start'] and late_got[1].get('auth_id') == st_live['auth_id'])
     r_other = call({'op': 'cancel_auth'}, me + 7)
     r_me = call({'op': 'cancel_auth'}, me)
     t.join(10)
+    late_stop['v'] = True; w_late.join(2)
     check('another user cannot cancel', r_other['ok'] and not r_other['cancelled'])
     check('user cancel ends sudo verify -> password (%s)' % res.get('error'), not res.get('ok') and 'password' in res.get('error', ''))
     stop['v'] = True; w1.join(2); w2.join(2)
@@ -416,6 +428,16 @@ def run():
     qt = QuickTap(); cp2 = core.Capture(qt, lambda e: None); cp2.take_blank()
     dd2 = cp2.wait_finger(5, fast=True)
     check('quick tap captured on fast verify path', dd2 is not None and np.std(dd2) / np.std(qt.fp) > 0.90)
+
+    # fast verify blank path must not emit spurious "Keep your finger off the sensor" when sensor is already clear
+    ref_file = os.path.join(tmp, 'fast-ref.npy')
+    fs_clear = FakeSensor()
+    ev_trusted = []
+    core.Capture(fs_clear, ev_trusted.append, ref_path=ref_file).take_blank(trusted=True)
+    ev_fast = []
+    core.Capture(fs_clear, ev_fast.append, ref_path=ref_file).take_blank(trusted=False)
+    check('trusted take_blank emits lift; clear fast verify take_blank does not',
+          any(e.get('event') == 'lift' for e in ev_trusted) and not any(e.get('event') == 'lift' for e in ev_fast))
 
     store.delete_key()
     print('\n%d/%d passed' % (sum(ok for _, ok in results), len(results)))

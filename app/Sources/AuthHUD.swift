@@ -5,13 +5,29 @@ import AppKit
 struct AuthPanelView: View {
     @ObservedObject var model: AppModel
 
+    private var iconName: String {
+        switch model.authPhase {
+        case .success: return "checkmark.circle.fill"
+        case .failure: return "xmark.circle.fill"
+        default:       return "touchid"
+        }
+    }
+
+    private var iconColor: Color {
+        switch model.authPhase {
+        case .success: return .green
+        case .failure: return .red
+        default:       return .accentColor
+        }
+    }
+
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: model.authPhase == .success ? "checkmark.circle.fill"
-                  : model.authPhase == .failure ? "xmark.circle.fill" : "touchid")
+            Image(systemName: iconName)
                 .font(.system(size: 34))
-                .foregroundStyle(model.authPhase == .success ? .green : model.authPhase == .failure ? .red : .accentColor)
+                .foregroundStyle(iconColor)
                 .symbolEffect(.pulse, isActive: model.authPhase == .working)
+                .contentTransition(.symbolEffect(.replace))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.authService == "admin" ? "Administrator Authentication" : "\(model.authService ?? "sudo") requires your fingerprint")
@@ -37,11 +53,14 @@ struct AuthPanelView: View {
             RoundedRectangle(cornerRadius: 16)
                 .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
         )
+        .animation(.easeOut(duration: 0.16), value: model.authPhase)
     }
 }
 
 final class AuthPanel {
     static var panel: NSPanel?
+
+    @MainActor static var isVisible: Bool { panel != nil }
 
     @MainActor static func show(_ model: AppModel) {
         if panel == nil {
@@ -58,17 +77,30 @@ final class AuthPanel {
             p.contentView = NSHostingView(rootView: AuthPanelView(model: model))
             panel = p
         }
-        if let screen = NSScreen.main, let p = panel {
-            let f = screen.visibleFrame
-            if let hv = p.contentView { p.setContentSize(hv.fittingSize) }
-            p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.maxY - p.frame.height - 30))
+        if let p = panel {
+            let mouseLoc = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
+            if let f = screen?.visibleFrame {
+                if let hv = p.contentView { p.setContentSize(hv.fittingSize) }
+                p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.maxY - p.frame.height - 30))
+            }
+            p.orderFrontRegardless()
+            p.displayIfNeeded()
         }
-        panel?.orderFrontRegardless()
+    }
+
+    @MainActor static func refreshDisplay() {
+        guard let p = panel else { return }
+        p.contentView?.needsLayout = true
+        p.contentView?.needsDisplay = true
+        p.displayIfNeeded()
     }
 
     @MainActor static func hide() {
-        panel?.orderOut(nil)
-        panel?.close()
+        guard let p = panel else { return }
         panel = nil
+        p.orderOut(nil)
+        p.contentView = nil
+        p.close()
     }
 }

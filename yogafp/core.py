@@ -471,14 +471,15 @@ class Capture:
 
     def take_blank(self, trusted=False):
         """trusted=True (enrollment start, user was told to lift) may (re)write the stored reference."""
-        self.emit({'event': 'lift', 'msg': 'Keep your finger off the sensor'})
         ref = self._ref()
-        # Fast path on verify: if 1 grab matches the stored no-finger reference, start listening immediately (~250 ms faster).
+        # Fast path on verify: if 1 grab matches the stored no-finger reference, start listening immediately (~250 ms faster)
+        # without flashing a spurious "Keep your finger off the sensor" prompt when the sensor is already clear.
         if not trusted and ref is not None:
             f0 = self.grab()
             if ref.shape == f0.shape and contrast(f0, ref) < FINGER_OFF:
                 self.blank = f0
                 return
+        self.emit({'event': 'lift', 'msg': 'Keep your finger off the sensor'})
         warned = False
         for _ in range(80):
             fr = [self.grab() for _ in range(3)]

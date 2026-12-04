@@ -85,26 +85,64 @@ let regionTargets: [String: Int] = [
 ]
 
 final class DaemonCall {
+    private let stateLock = NSLock()
     private var fd: Int32 = -1
     private var cancelled = false
 
-    func start(_ req: [String: Any], onEvent: @escaping ([String: Any]) -> Void,
+    func start(_ req: [String: Any], readTimeout: TimeInterval? = nil,
+               onEvent: @escaping ([String: Any]) -> Void,
                done: @escaping ([String: Any]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = self.run(req) { ev in DispatchQueue.main.async { onEvent(ev) } }
+            let result = self.run(req, readTimeout: readTimeout) { ev in DispatchQueue.main.async { onEvent(ev) } }
             DispatchQueue.main.async { done(result) }
         }
     }
 
     func cancel() {
+        stateLock.lock()
         cancelled = true
-        if fd >= 0 { shutdown(fd, SHUT_RDWR) }
+        let activeFd = fd
+        stateLock.unlock()
+        if activeFd >= 0 { shutdown(activeFd, SHUT_RDWR) }
     }
 
-    private func run(_ req: [String: Any], onEvent: ([String: Any]) -> Void) -> [String: Any] {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return ["ok": false, "error": "socket failed"] }
-        defer { close(fd); fd = -1 }
+    private var isCancelled: Bool {
+        stateLock.lock()
+        let v = cancelled
+        stateLock.unlock()
+        return v
+    }
+
+    private func run(_ req: [String: Any], readTimeout: TimeInterval?, onEvent: ([String: Any]) -> Void) -> [String: Any] {
+        let sock = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard sock >= 0 else { return ["ok": false, "error": "socket failed"] }
+
+        var nosigpipe: Int32 = 1
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
+
+        if let tmo = readTimeout, tmo > 0 {
+            let secs = Int(tmo)
+            let usecs = Int32((tmo - Double(secs)) * 1_000_000)
+            var tv = timeval(tv_sec: secs, tv_usec: usecs)
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        }
+
+        stateLock.lock()
+        if cancelled {
+            stateLock.unlock()
+            close(sock)
+            return ["ok": false, "error": "cancelled"]
+        }
+        fd = sock
+        stateLock.unlock()
+
+        defer {
+            stateLock.lock()
+            fd = -1
+            stateLock.unlock()
+            close(sock)
+        }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -113,26 +151,44 @@ final class DaemonCall {
         }
         let ok = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+                connect(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
             }
         }
         guard ok else { return ["ok": false, "error": "daemon not running", "offline": true] }
 
         // Only trust a daemon running as root.
         var euid: uid_t = 1, egid: gid_t = 0
-        guard getpeereid(fd, &euid, &egid) == 0, euid == 0 else {
+        guard getpeereid(sock, &euid, &egid) == 0, euid == 0 else {
             return ["ok": false, "error": "daemon socket is not owned by root"]
         }
 
         guard var data = try? JSONSerialization.data(withJSONObject: req) else { return ["ok": false] }
         data.append(0x0a)
-        _ = data.withUnsafeBytes { write(fd, $0.baseAddress, data.count) }
+        let wroteAll = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            var off = 0
+            while off < raw.count {
+                let n = write(sock, base.advanced(by: off), raw.count - off)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if n == 0 { return false }
+                off += n
+            }
+            return true
+        }
+        guard wroteAll else { return ["ok": false, "error": "write failed"] }
 
         var pending = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
-        while !cancelled {
-            let n = read(fd, &chunk, chunk.count)
-            if n <= 0 { break }
+        while !isCancelled {
+            let n = read(sock, &chunk, chunk.count)
+            if n < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if n == 0 { break }
             pending.append(contentsOf: chunk[0..<n])
             while let nl = pending.firstIndex(of: 0x0a) {
                 let line = pending.subdata(in: pending.startIndex..<nl)
@@ -142,6 +198,6 @@ final class DaemonCall {
                 onEvent(obj)
             }
         }
-        return ["ok": false, "error": cancelled ? "cancelled" : "connection closed"]
+        return ["ok": false, "error": isCancelled ? "cancelled" : "connection closed"]
     }
 }
