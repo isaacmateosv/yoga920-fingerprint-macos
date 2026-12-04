@@ -2,6 +2,7 @@
 // Zero background window polling; 100% isolated from native sudo PAM & Admin Dialogs.
 import SwiftUI
 import AppKit
+import QuartzCore
 import Carbon.HIToolbox
 import Security
 import ApplicationServices
@@ -280,6 +281,7 @@ final class TouchFillController: ObservableObject {
     weak var appModel: AppModel?
     private var hotKey: GlobalHotKey?
     private var panel: NSPanel?
+    private var pillContent: TouchFillPillContentView?
     private var activeCall: DaemonCall?
     private var dismissWork: DispatchWorkItem?
     private var escGlobalMonitor: Any?
@@ -389,6 +391,7 @@ final class TouchFillController: ObservableObject {
             default:
                 break
             }
+            self.updatePill()
         }) { [weak self] r in
             guard let self else { return }
             self.activeCall = nil
@@ -488,8 +491,9 @@ final class TouchFillController: ObservableObject {
     }
 
     private func showPill() {
+        let size = NSSize(width: 376, height: 64)
         if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 356, height: 68),
+            let p = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                             styleMask: [.nonactivatingPanel, .borderless],
                             backing: .buffered,
                             defer: false)
@@ -501,114 +505,235 @@ final class TouchFillController: ObservableObject {
             p.hasShadow = true
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
-            p.contentView = NSHostingView(rootView: TouchFillPillView(controller: self))
+            let cv = TouchFillPillContentView(frame: NSRect(origin: .zero, size: size))
+            p.contentView = cv
             panel = p
+            pillContent = cv
         }
-        if let p = panel {
-            let mouseLoc = NSEvent.mouseLocation
-            let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) ?? NSScreen.main
-            if let f = screen?.visibleFrame {
-                if let hv = p.contentView {
-                    let fit = hv.fittingSize
-                    p.setContentSize(NSSize(width: max(330, fit.width), height: max(64, fit.height)))
-                }
-                // Spotlight-style upper-center placement: impossible to miss, never covers the menu bar.
-                let x = f.midX - p.frame.width / 2
-                let y = f.minY + f.height * 0.66
-                p.setFrameOrigin(NSPoint(x: x, y: y))
-            }
-            p.orderFrontRegardless()
+        guard let p = panel, let cv = pillContent else { return }
+        cv.apply(phase: phase, title: titleText, subtitle: subtitleText) { [weak self] in
+            self?.cancel()
         }
+        let mouseLoc = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) })
+            ?? NSScreen.main ?? NSScreen.screens.first
+        if let f = screen?.visibleFrame {
+            p.setContentSize(size)
+            // Spotlight-style upper-center placement: impossible to miss, never covers the menu bar.
+            let x = f.midX - size.width / 2
+            let y = f.minY + f.height * 0.66
+            p.setFrameOrigin(NSPoint(x: x, y: y))
+        }
+        p.orderFrontRegardless()
+        HUDRenderFlush.commit(p)
+    }
+
+    private func updatePill() {
+        guard let p = panel, let cv = pillContent else { return }
+        cv.apply(phase: phase, title: titleText, subtitle: subtitleText) { [weak self] in
+            self?.cancel()
+        }
+        HUDRenderFlush.commit(p)
     }
 
     private func hidePill() {
-        panel?.orderOut(nil)
-        panel?.close()
+        guard let p = panel else { return }
+        pillContent?.stopAnimations()
         panel = nil
+        pillContent = nil
+        p.orderOut(nil)
+        p.contentView = nil
+        p.close()
+        HUDRenderFlush.commit(nil)
     }
 }
 
-// MARK: - Spotlight-Style Liquid Glass Pill View
+// MARK: - Pure AppKit + CoreAnimation Spotlight-Style Liquid Glass Pill
 
-struct TouchFillPillView: View {
-    @ObservedObject var controller: TouchFillController
+@MainActor
+private final class TouchFillPillContentView: NSView {
+    private let bg = NSVisualEffectView()
+    private let iconBadge = NSView()
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let escButton = NSButton(title: "esc", target: nil, action: nil)
 
-    private var iconName: String {
-        switch controller.phase {
-        case .filled, .copied: return "checkmark.circle.fill"
-        case .blocked:         return "lock.shield.fill"
-        case .failed:          return "xmark.circle.fill"
-        default:               return "touchid"
+    private var onCancel: (() -> Void)?
+    private var lastPhase: TouchFillPhase?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setupViews()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupViews() {
+        bg.translatesAutoresizingMaskIntoConstraints = false
+        bg.material = .hudWindow
+        bg.blendingMode = .behindWindow
+        bg.state = .active
+        bg.wantsLayer = true
+        bg.layer?.cornerRadius = 32
+        bg.layer?.masksToBounds = true
+        bg.layer?.borderWidth = 1
+        bg.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+        addSubview(bg)
+
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.wantsLayer = true
+        iconBadge.layer?.cornerRadius = 21
+        bg.addSubview(iconBadge)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.wantsLayer = true
+        iconView.imageScaling = .scaleProportionallyDown
+        iconBadge.addSubview(iconView)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+        subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.maximumNumberOfLines = 1
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textStack = NSStackView(views: [titleLabel, subtitleLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1.5
+        bg.addSubview(textStack)
+
+        escButton.translatesAutoresizingMaskIntoConstraints = false
+        escButton.isBordered = false
+        escButton.wantsLayer = true
+        escButton.layer?.cornerRadius = 6
+        escButton.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        escButton.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
+        escButton.contentTintColor = .secondaryLabelColor
+        escButton.target = self
+        escButton.action = #selector(handleEscClick)
+        escButton.toolTip = "Cancel (Esc)"
+        bg.addSubview(escButton)
+
+        NSLayoutConstraint.activate([
+            bg.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bg.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bg.topAnchor.constraint(equalTo: topAnchor),
+            bg.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            iconBadge.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 12),
+            iconBadge.centerYAnchor.constraint(equalTo: bg.centerYAnchor),
+            iconBadge.widthAnchor.constraint(equalToConstant: 42),
+            iconBadge.heightAnchor.constraint(equalToConstant: 42),
+
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 24),
+            iconView.heightAnchor.constraint(equalToConstant: 24),
+
+            textStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 13),
+            textStack.centerYAnchor.constraint(equalTo: bg.centerYAnchor),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: escButton.leadingAnchor, constant: -10),
+
+            escButton.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -16),
+            escButton.centerYAnchor.constraint(equalTo: bg.centerYAnchor),
+            escButton.widthAnchor.constraint(equalToConstant: 34),
+            escButton.heightAnchor.constraint(equalToConstant: 21),
+        ])
+    }
+
+    @objc private func handleEscClick() {
+        onCancel?()
+    }
+
+    func apply(phase: TouchFillPhase, title: String, subtitle: String, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+        titleLabel.stringValue = title
+        subtitleLabel.stringValue = subtitle
+        subtitleLabel.isHidden = subtitle.isEmpty
+        escButton.isHidden = (phase != .armed)
+
+        let symbolName: String
+        let tint: NSColor
+        switch phase {
+        case .filled, .copied:
+            symbolName = "checkmark.circle.fill"
+            tint = .systemGreen
+        case .blocked:
+            symbolName = "lock.shield.fill"
+            tint = .systemOrange
+        case .failed:
+            symbolName = "xmark.circle.fill"
+            tint = .systemRed
+        default:
+            symbolName = "touchid"
+            tint = .controlAccentColor
+        }
+
+        let cfg = NSImage.SymbolConfiguration(pointSize: 21, weight: .medium)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
+        iconView.contentTintColor = tint
+        iconBadge.layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
+
+        if lastPhase != phase {
+            lastPhase = phase
+            animateIcon(for: phase)
         }
     }
 
-    private var accentColor: Color {
-        switch controller.phase {
-        case .filled, .copied: return .green
-        case .blocked:         return .orange
-        case .failed:          return .red
-        default:               return .accentColor
+    private func animateIcon(for phase: TouchFillPhase) {
+        layoutSubtreeIfNeeded()
+        guard let layer = iconView.layer else { return }
+        layer.removeAllAnimations()
+        layer.opacity = 1.0
+        layer.transform = CATransform3DIdentity
+        switch phase {
+        case .armed:
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1.0
+            pulse.toValue = 0.42
+            pulse.duration = 0.85
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(pulse, forKey: "yogafp.pill.pulse")
+        case .filled, .copied:
+            let cx = layer.bounds.midX, cy = layer.bounds.midY
+            let fromT = CATransform3DTranslate(
+                CATransform3DScale(CATransform3DMakeTranslation(cx, cy, 0), 0.62, 0.62, 1),
+                -cx, -cy, 0
+            )
+            let pop = CASpringAnimation(keyPath: "transform")
+            pop.fromValue = NSValue(caTransform3D: fromT)
+            pop.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            pop.damping = 11
+            pop.stiffness = 280
+            pop.mass = 0.8
+            pop.duration = pop.settlingDuration
+            layer.add(pop, forKey: "yogafp.pill.pop")
+        case .blocked, .failed:
+            let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            shake.values = [0, -5, 5, -3, 3, 0]
+            shake.duration = 0.28
+            layer.add(shake, forKey: "yogafp.pill.shake")
+        case .idle:
+            break
         }
     }
 
-    var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(accentColor.opacity(0.16))
-                    .frame(width: 42, height: 42)
-                Image(systemName: iconName)
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(accentColor)
-                    .symbolEffect(.pulse, isActive: controller.phase == .armed)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(controller.titleText)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-                if !controller.subtitleText.isEmpty {
-                    Text(controller.subtitleText)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            if controller.phase == .armed {
-                Button {
-                    controller.cancel()
-                } label: {
-                    Text("esc")
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help("Cancel (Esc)")
-            }
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 16)
-        .padding(.vertical, 11)
-        .frame(minWidth: 336, maxWidth: 420)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.28), .primary.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-        )
-        .animation(.spring(response: 0.24, dampingFraction: 0.82), value: controller.phase)
+    func stopAnimations() {
+        iconView.layer?.removeAllAnimations()
+        lastPhase = nil
     }
 }

@@ -338,23 +338,20 @@ final class AppModel: ObservableObject {
             AuthPanel.show(self)
             startAuthWatchdog(generation: gen, expectedId: evId)
         case "lift":
-            if !AuthPanel.isVisible { AuthPanel.show(self) }
             authMessage = (ev["msg"] as? String) ?? "Lift your finger"
-            AuthPanel.refreshDisplay()
+            AuthPanel.update(self)
         case "place":
-            if !AuthPanel.isVisible { AuthPanel.show(self) }
             authMessage = "Touch the fingerprint sensor"
-            AuthPanel.refreshDisplay()
+            AuthPanel.update(self)
         case "nomatch", "partial":
-            if !AuthPanel.isVisible { AuthPanel.show(self) }
             authMessage = (ev["msg"] as? String) ?? "Try again"
-            AuthPanel.refreshDisplay()
+            AuthPanel.update(self)
         case "matched":
             stopAuthWatchdog()
             authPhase = .success
             authMatchedFinger = ev["finger"] as? String
             authMessage = authMatchedFinger.map { "Recognized · \($0)" } ?? "Recognized"
-            AuthPanel.refreshDisplay()
+            AuthPanel.update(self)
         case "auth_end":
             stopAuthWatchdog()
             let r = ev["result"] as? String ?? ""
@@ -369,7 +366,7 @@ final class AppModel: ObservableObject {
                 authPhase = .failure
                 authMessage = r == "timeout" ? "Timed out — use your password" : "Not recognized — use your password"
             }
-            AuthPanel.refreshDisplay()
+            AuthPanel.update(self)
             refresh(checkIntegrations: false)
             let delay: TimeInterval = (r == "match") ? 0.65 : (r == "cancelled" ? 0.18 : 1.4)
             scheduleAuthHide(after: delay, generation: authGeneration)
@@ -381,7 +378,7 @@ final class AppModel: ObservableObject {
     func usePassword() {
         let gen = authGeneration
         authMessage = "Using password"
-        AuthPanel.refreshDisplay()
+        AuthPanel.update(self)
         DaemonCall().start(["op": "cancel_auth"], readTimeout: 2.0, onEvent: { _ in }) { [weak self] r in
             guard let self, self.authGeneration == gen else { return }
             if r["cancelled"] as? Bool != true {
