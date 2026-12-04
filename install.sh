@@ -5,8 +5,6 @@
 #   sudo ./install.sh install --lenovo-exe /path/to/n1cgn08w.exe      (needs `innoextract`)
 #   sudo ./install.sh enable-sudo        # after enrolling: use the fingerprint for sudo
 #   sudo ./install.sh disable-sudo
-#   sudo ./install.sh enable-lockscreen  # unlock native macOS Lock Screen (Space+Return -> finger)
-#   sudo ./install.sh disable-lockscreen
 #   sudo ./install.sh admin-test         # try fingerprint for admin dialogs on a private test right (safe)
 #   sudo ./install.sh enable-admin       # use it for real admin dialogs (backup + automatic rollback)
 #   sudo ./install.sh disable-admin      # restore the original admin-dialog definitions
@@ -50,7 +48,6 @@ RETIRED_RIGHTS=(system.preferences)
 TEST_RIGHT=com.yogafp.test
 CHECK_SVC=/etc/pam.d/yogafp-check
 PAM_LINE="auth       sufficient     $PAMMOD"
-SCREENSAVER_PAM_LINE="auth       sufficient     $PAMMOD screensaver tries=2 timeout=6"
 
 FWEXT_SHA256=45f6e553ca59b0b3a17b4b93f6353ba43d71a7aa7d26205f732ca819365aa339
 LENOVO_SHA512=d839fa65adf4c952ecb4a5c4b2fc5b5bdedd8e02a421564bdc7fae1d281be4ea26fcde2333f2ab78d56cef0fdccce0a3cf429300b89544cdc9cfee6d0fe0db55
@@ -216,6 +213,7 @@ cmd_install() {
     say "PAM module: $PAMMOD (not enabled for sudo yet)"
   fi
   mkdir -p "$PAMDIR"; install -m 444 -o root -g wheel "$PREFIX/pam_yogafp.so" "$PAMMOD"
+  cleanup_legacy_screensaver_pam
 
   # A fresh macOS install has no /usr/local/bin.
   mkdir -p "$(dirname "$BIN")"
@@ -321,63 +319,7 @@ cmd_disable_sudo() {
   fi
 }
 
-cmd_enable_lockscreen() {
-  need_root
-  [[ -S "$SOCK" ]] || die "yoga-fp is not installed/running"
-  local user; user="$(target_user)"
-  sudo -u "$user" "$BIN" status | grep -q '"enrolled": true' || die "$user has no enrolled fingerprint; enroll first"
-  [[ -f "$PAMMOD" ]] || die "PAM module missing"
-
-  say "Step 1/3: test Lock Screen PAM mode in an isolated service (touch the sensor when ready)"
-  printf '%s\nauth       required       pam_deny.so\n' "$SCREENSAVER_PAM_LINE" > "$CHECK_SVC"
-  if ! "$PREFIX/pamcheck" yogafp-check "$user"; then
-    rm -f "$CHECK_SVC"; die "fingerprint check did not succeed; Lock Screen PAM was NOT changed"
-  fi
-  rm -f "$CHECK_SVC"
-
-  say "Step 2/3: add pam_yogafp to native macOS Lock Screen PAM stacks (backups kept)"
-  local ts; ts="$(date +%Y%m%d%H%M%S)"
-  local f bak
-  local modified=()
-  for f in "${SCREENSAVER_PAMS[@]}"; do
-    [[ -f "$f" ]] || continue
-    if grep -qF "$PAMMOD" "$f"; then
-      say "already enabled in $f"
-      continue
-    fi
-    bak="$f.yogafp-backup.$ts"
-    cp -p "$f" "$bak"
-    { echo "$SCREENSAVER_PAM_LINE"; cat "$bak"; } > "$f.tmp"
-    chown root:wheel "$f.tmp"; chmod 644 "$f.tmp"; mv "$f.tmp" "$f"
-    modified+=("$f:$bak")
-  done
-
-  say "Step 3/3: verify Lock Screen PAM stacks load cleanly (touch the sensor once more)"
-  local svc out rc
-  for f in "${SCREENSAVER_PAMS[@]}"; do
-    [[ -f "$f" ]] || continue
-    svc="$(basename "$f")"
-    out="/tmp/yogafp-pamcheck-$svc.$$"
-    rc=0; "$PREFIX/pamcheck" "$svc" "$user" >"$out" 2>&1 || rc=$?
-    if grep -qiE 'pam_start|system error|Unable to load|module is unknown' "$out"; then
-      warn "$svc PAM stack failed to load; rolling back"
-      local pair orig orig_bak
-      for pair in "${modified[@]}"; do
-        orig="${pair%%:*}"; orig_bak="${pair#*:}"
-        [[ -f "$orig_bak" ]] && mv "$orig_bak" "$orig"
-      done
-      rm -f "$out"
-      die "rolled back; Lock Screen PAM unchanged"
-    fi
-    rm -f "$out"
-  done
-  say "Enabled for native macOS Lock Screen (screensaver / screensaver_new)."
-  say "To unlock: press Space + Return (or Return) and touch the sensor. Typing your real password always works immediately."
-  say "Note: macOS updates reset /etc/pam.d/screensaver*; re-run enable-lockscreen after an OS update if needed."
-}
-
-cmd_disable_lockscreen() {
-  need_root
+cleanup_legacy_screensaver_pam() {
   local f changed=0
   for f in "${SCREENSAVER_PAMS[@]}"; do
     if [[ -f "$f" ]] && grep -qF "$PAMMOD" "$f"; then
@@ -386,17 +328,13 @@ cmd_disable_lockscreen() {
       changed=$((changed+1))
     fi
   done
-  if [[ $changed -gt 0 ]]; then
-    say "fingerprint removed from Lock Screen PAM ($changed file(s))"
-  else
-    say "Lock Screen was not using the fingerprint"
-  fi
+  [[ $changed -gt 0 ]] && say "Restored factory macOS Lock Screen PAM ($changed file(s))" || true
 }
 
 cmd_uninstall() {
   need_root
   cmd_disable_sudo                       # always first: never leave sudo pointing at a missing module
-  cmd_disable_lockscreen                 # never leave Lock Screen PAM pointing at a missing module
+  cleanup_legacy_screensaver_pam         # remove any legacy screensaver PAM entry cleanly
   cmd_disable_admin                      # and never leave admin dialogs pointing at a missing plugin
   launchctl bootout system/$LABEL 2>/dev/null || true
   pkill -x YogaFP 2>/dev/null || true
@@ -604,9 +542,6 @@ cmd_status() {
   echo "sensor on USB:    $(sensor_present && echo yes || echo no)"
   echo "daemon:           $([[ -S "$SOCK" ]] && echo running || echo 'not running')"
   echo "sudo fingerprint: $([[ -f "$SUDO_LOCAL" ]] && grep -qF "$PAMMOD" "$SUDO_LOCAL" && echo enabled || echo disabled)"
-  local ls_on=no
-  for f in "${SCREENSAVER_PAMS[@]}"; do [[ -f "$f" ]] && grep -qF "$PAMMOD" "$f" && ls_on=yes; done
-  echo "lockscreen PAM:   $([[ $ls_on == yes ]] && echo enabled || echo disabled)"
   [[ -S "$SOCK" ]] && "$BIN" status || true
 }
 
@@ -625,8 +560,6 @@ case "$cmd" in
   install) cmd_install ;;
   enable-sudo) cmd_enable_sudo ;;
   disable-sudo) cmd_disable_sudo ;;
-  enable-lockscreen) cmd_enable_lockscreen ;;
-  disable-lockscreen) cmd_disable_lockscreen ;;
   uninstall) cmd_uninstall "${PURGE:-}" ;;
   update) cmd_update ;;
   admin-test) cmd_admin_test ;;

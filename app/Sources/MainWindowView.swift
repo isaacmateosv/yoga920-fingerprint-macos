@@ -97,10 +97,6 @@ struct OverviewPane: View {
                 .padding(18)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
 
-                if model.lockScreenNeedsRestore {
-                    LockScreenRestoreBanner(model: model)
-                }
-
                 // Embedded live sensor test pad
                 LiveTouchPad(model: model)
 
@@ -133,15 +129,6 @@ struct OverviewPane: View {
                         disabled: !model.enrolled || model.setupBusy
                     ) {
                         model.sudoInTerminal(model.sudoEnabled ? "disable-sudo" : "enable-sudo")
-                    }
-                    Divider()
-                    QuickToggleRow(
-                        title: "Use Fingerprint on macOS Lock Screen",
-                        subtitle: model.lockScreenEnabled ? "Active — rest finger + tap Space & Return (~0.35 s)" : "Off — keeps native Lock Screen UI (not cold boot)",
-                        isOn: model.lockScreenEnabled,
-                        disabled: !model.enrolled || model.setupBusy
-                    ) {
-                        model.sudoInTerminal(model.lockScreenEnabled ? "disable-lockscreen" : "enable-lockscreen")
                     }
                     Divider()
                     QuickToggleRow(
@@ -200,39 +187,6 @@ struct QuickToggleRow: View {
             Button(isOn ? "Turn Off" : "Turn On", action: action)
                 .disabled(disabled)
         }
-    }
-}
-
-struct LockScreenRestoreBanner: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "arrow.clockwise.circle.fill")
-                .font(.title2)
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Lock Screen fingerprint was reset by macOS")
-                    .font(.subheadline.weight(.semibold))
-                Text("macOS updates overwrite /etc/pam.d/screensaver*. Click Restore to re-enable it in ~2 seconds.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Restore…") {
-                model.sudoInTerminal("enable-lockscreen")
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(model.setupBusy)
-            Button("Dismiss") {
-                model.dismissLockScreenRestore()
-            }
-            .controlSize(.small)
-        }
-        .padding(14)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
     }
 }
 
@@ -456,27 +410,6 @@ struct IntegrationsPane: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                if model.lockScreenNeedsRestore {
-                    LockScreenRestoreBanner(model: model)
-                }
-
-                // Lock Screen card
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label("macOS Lock Screen (PAM)", systemImage: "lock.display")
-                            .font(.headline)
-                        Spacer()
-                        Button(model.lockScreenEnabled ? "Disable" : "Enable in Terminal…") {
-                            model.sudoInTerminal(model.lockScreenEnabled ? "disable-lockscreen" : "enable-lockscreen")
-                        }
-                        .disabled(!model.enrolled || model.setupBusy)
-                    }
-                    Text("Keeps Apple's native Lock Screen UI. Rest your finger on the sensor and tap any single key + Return (e.g. . + Return or Space + Return) for instant ~0.35 s unlock. Typing your real password skips fingerprint in 0 ms and refreshes your 48-hour Touch ID window. Cold boot remains password-only; YogaFP alerts you if a macOS update ever resets it.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-
                 // Admin dialogs card
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -547,7 +480,7 @@ struct IntegrationsPane: View {
                     Label("Privacy & macOS Security Boundaries", systemImage: "hand.raised")
                         .font(.headline)
                     Text("• Biometric feature points are encrypted with AES-256-GCM (System Keychain key) in a root-only folder; raw images never touch disk.")
-                    Text("• Full SIP stays enabled: macOS restricts Cold Boot Login, Apple Pay, and Apple Passwords exclusively to Apple's Secure Enclave hardware, so those stay password-based.")
+                    Text("• Full SIP stays enabled: macOS requires Apple's Secure Enclave hardware to unlock AppleKeyStore/Data Protection on Lock Screen, Apple Pay, and Apple Passwords, so those stay password-based.")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -757,7 +690,6 @@ struct ActivityPane: View {
                     HealthRow(label: "USB Sensor (06cb:0081)", ok: model.sensorReady,
                               detail: model.sensorReady ? "Paired & ready" : (model.sensorPresent ? "Detected, initializing" : "Not detected"))
                     HealthRow(label: "Terminal sudo PAM", ok: model.sudoEnabled, detail: model.sudoEnabled ? "Enabled" : "Disabled")
-                    HealthRow(label: "Lock Screen PAM", ok: model.lockScreenEnabled, detail: model.lockScreenEnabled ? "Enabled" : "Disabled")
                     HealthRow(label: "Admin Dialog Plugin", ok: model.adminEnabled, detail: model.adminEnabled ? "Enabled" : "Disabled")
                 }
                 .padding(16)

@@ -454,7 +454,6 @@ class Capture:
         self.s, self.emit, self.cancelled = sensor, emit, cancelled
         self.blank = None
         self.ref_path = ref_path
-        self._initial_frame = None
 
     def grab(self):
         if self.cancelled():
@@ -470,22 +469,10 @@ class Capture:
                 return None
         return None
 
-    def take_blank(self, trusted=False, allow_resting=False):
-        """trusted=True (enrollment start, user was told to lift) may (re)write the stored reference.
-        allow_resting=True (Lock Screen unlock): if a stored no-finger reference exists and a finger is
-        already resting on the sensor, use that reference immediately so unlock completes in ~0.35 s."""
-        self._initial_frame = None
-        ref = self._ref()
-        if allow_resting and not trusted and ref is not None:
-            f0 = self.grab()
-            if ref.shape == f0.shape:
-                if contrast(f0, ref) < FINGER_OFF:
-                    self.blank = f0
-                else:
-                    self.blank = ref
-                    self._initial_frame = f0
-                return
+    def take_blank(self, trusted=False):
+        """trusted=True (enrollment start, user was told to lift) may (re)write the stored reference."""
         self.emit({'event': 'lift', 'msg': 'Keep your finger off the sensor'})
+        ref = self._ref()
         # Fast path on verify: if 1 grab matches the stored no-finger reference, start listening immediately (~250 ms faster).
         if not trusted and ref is not None:
             f0 = self.grab()
@@ -522,13 +509,7 @@ class Capture:
         peak = None                                 # (contrast, frame) for quick-tap recovery
         need = 2 if fast else 3
         while time.time() - t0 < timeout:
-            if self._initial_frame is not None:
-                f = self._initial_frame
-                self._initial_frame = None
-                reused = True
-            else:
-                f = self.grab()
-                reused = False
+            f = self.grab()
             c = contrast(f, self.blank)
             if c > FINGER_ON:
                 if peak is None or c > peak[0]:
@@ -560,8 +541,7 @@ class Capture:
                     return peak[1] - self.blank
                 hist = []
                 peak = None
-            if not reused:
-                time.sleep(0.008 if fast else 0.03)
+            time.sleep(0.008 if fast else 0.03)
         return None
 
     def wait_lift(self, timeout=15):

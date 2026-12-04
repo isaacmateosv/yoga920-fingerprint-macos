@@ -119,7 +119,6 @@ sudo ./install.sh install --lenovo-exe ~/Downloads/n1cgn08w.exe
 sudo yogafp grant-enroll && yogafp enroll        # guided: 25 touches over 7 regions of the fingertip
 yogafp test 20                                     # optional: see scores for your finger vs others
 sudo ./install.sh enable-sudo                      # optional: fingerprint for sudo
-sudo ./install.sh enable-lockscreen                # optional: native Lock Screen (Space+Return -> finger)
 ```
 
 `enable-sudo` first proves the module works in an isolated PAM service with a real touch, then edits only
@@ -191,7 +190,7 @@ After installing, the same commands are available as `sudo /usr/local/libexec/yo
   Homebrew) fall back to a venv, whose base runtime stays admin-writable (the installer warns).
 * **Small sensor.** 112×112 px partial prints; accuracy depends on good enrollment coverage. Measure with
   `yogafp test` before relying on it. The threshold favours rejecting over accepting.
-* **Cold boot login is password-only.** macOS Lock Screen wake unlock is supported optionally via `sudo ./install.sh enable-lockscreen` (native Lock Screen UI: press `Space` + `Return` or `Return`, then touch the sensor; typing your password always skips fingerprint in 0 ms and refreshes the 48 h window). Re-enable after macOS updates.
+* **Lock screen / login stay password-only.** macOS requires Apple's Secure Enclave hardware (`pam_aks.so`) or your login password to unlock AppleKeyStore / Data Protection (Share Sheet, Siri, AirDrop certs), so third-party readers are intentionally not used there.
 * **Admin dialogs** use an authorization plugin; a broken plugin can affect admin prompts. Keep `disable-admin`
   handy (Terminal `sudo` with your password is independent of it) and a bootable rescue USB.
 
