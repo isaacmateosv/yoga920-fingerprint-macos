@@ -15,6 +15,7 @@
 // Logs (no secrets): root step -> /var/log/yogafp-auth.log ; dialog step -> ~/Library/Logs/yogafp-auth.log
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <OpenDirectory/OpenDirectory.h>
 #include <Security/AuthorizationPlugin.h>
 #include <Security/AuthorizationTags.h>
@@ -205,6 +206,7 @@ static int next_attempt(AuthorizationEngineRef engine) {
 @property (strong) NSTextField *userField, *status;
 @property (strong) NSSecureTextField *passField;
 @property (strong) NSImageView *icon;
+@property (strong) NSView *iconBadge;
 @property (copy) NSString *nonce, *selfUser;
 @property (assign) int fpfd;
 @property (assign) BOOL finished;
@@ -221,15 +223,72 @@ static int next_attempt(AuthorizationEngineRef engine) {
     if (self.finished) return;
     self.finished = YES;
     [self stopFingerprint];
+    [self.icon.layer removeAllAnimations];
     [self.window orderOut:nil];
     if (!self.mech->deactivated) self.mech->plugin->cb->SetResult(self.mech->engine, r);
+}
+
+- (void)pulseBadge {
+    [self.icon.superview layoutSubtreeIfNeeded];
+    CALayer *layer = self.icon.layer;
+    if (!layer) return;
+    [layer removeAllAnimations];
+    layer.opacity = 1.0f;
+    layer.transform = CATransform3DIdentity;
+    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    pulse.fromValue = @(1.0);
+    pulse.toValue = @(0.40);
+    pulse.duration = 0.85;
+    pulse.autoreverses = YES;
+    pulse.repeatCount = HUGE_VALF;
+    pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:pulse forKey:@"yogafp.auth.pulse"];
+}
+
+- (void)popBadgeSuccess {
+    [self.icon.superview layoutSubtreeIfNeeded];
+    CALayer *layer = self.icon.layer;
+    if (!layer) return;
+    [layer removeAllAnimations];
+    layer.opacity = 1.0f;
+    CGFloat cx = CGRectGetMidX(layer.bounds), cy = CGRectGetMidY(layer.bounds);
+    CATransform3D scale = CATransform3DScale(CATransform3DMakeTranslation(cx, cy, 0), 0.62, 0.62, 1.0);
+    CATransform3D fromT = CATransform3DTranslate(scale, -cx, -cy, 0);
+    CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform"];
+    pop.fromValue = [NSValue valueWithCATransform3D:fromT];
+    pop.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    pop.damping = 11.0;
+    pop.stiffness = 280.0;
+    pop.mass = 0.8;
+    pop.duration = pop.settlingDuration;
+    [layer addAnimation:pop forKey:@"yogafp.auth.pop"];
+}
+
+- (void)shakeBadgeError {
+    [self.icon.superview layoutSubtreeIfNeeded];
+    CALayer *layer = self.icon.layer;
+    if (!layer) return;
+    [layer removeAllAnimations];
+    layer.opacity = 1.0f;
+    CAKeyframeAnimation *shake = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+    shake.values = @[@0, @(-5), @5, @(-3), @3, @0];
+    shake.duration = 0.28;
+    [layer addAnimation:shake forKey:@"yogafp.auth.shake"];
 }
 
 - (void)setStatus:(NSString *)s ok:(BOOL)ok {
     self.status.stringValue = s ?: @"";
     if (ok) {
+        self.status.textColor = NSColor.systemGreenColor;
         self.icon.image = [NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"Recognized"];
         self.icon.contentTintColor = NSColor.systemGreenColor;
+        if (self.iconBadge) self.iconBadge.layer.backgroundColor = [NSColor.systemGreenColor colorWithAlphaComponent:0.16].CGColor;
+        [self popBadgeSuccess];
+    } else if ([s containsString:@"not recognized"] || [s containsString:@"Incorrect"] || [s containsString:@"Try again"]) {
+        self.status.textColor = NSColor.systemOrangeColor;
+        [self shakeBadgeError];
+    } else {
+        self.status.textColor = NSColor.secondaryLabelColor;
     }
 }
 
@@ -263,6 +322,7 @@ static int next_attempt(AuthorizationEngineRef engine) {
     if (fd < 0) { [self setStatus:@"Fingerprint not available - enter your password." ok:NO]; return; }
     self.fpfd = fd;
     [self setStatus:@"Touch the fingerprint sensor" ok:NO];
+    [self pulseBadge];
     logline(@"dialog: fingerprint started for %s", p->pw_name);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         send_json(fd, @{@"op": @"verify", @"tries": @5, @"timeout": @20, @"nonce": n});
@@ -307,65 +367,192 @@ static int next_attempt(AuthorizationEngineRef engine) {
     self.selfUser = p ? @(p->pw_name) : @"";
     BOOL retry = [ctx_string(m, CTX_FAILED) isEqualToString:@"1"] || next_attempt(m->engine) > 1;
 
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 270)
-                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 444, 290)
+                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
                                                 backing:NSBackingStoreBuffered defer:NO];
-    w.title = @""; w.delegate = self; w.level = NSModalPanelWindowLevel + 1; w.releasedWhenClosed = NO;
+    w.title = @"";
+    w.titlebarAppearsTransparent = YES;
+    w.titleVisibility = NSWindowTitleHidden;
+    w.delegate = self;
+    w.level = NSModalPanelWindowLevel + 1;
+    w.releasedWhenClosed = NO;
+    w.movableByWindowBackground = YES;
     w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-    NSView *v = w.contentView;
+
+    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 444, 290)];
+    bg.material = NSVisualEffectMaterialHUDWindow;
+    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    bg.state = NSVisualEffectStateActive;
+    w.contentView = bg;
+
+    NSView *iconHost = [NSView new];
+    iconHost.translatesAutoresizingMaskIntoConstraints = NO;
+    [bg addSubview:iconHost];
 
     NSString *appBundle = requesting_app_bundle_path(m);
     if (appBundle.length) {
         NSImageView *appIcon = [NSImageView imageViewWithImage:[NSWorkspace.sharedWorkspace iconForFile:appBundle]];
-        appIcon.frame = NSMakeRect(18, 198, 52, 52);
+        appIcon.translatesAutoresizingMaskIntoConstraints = NO;
         appIcon.imageScaling = NSImageScaleProportionallyUpOrDown;
-        [v addSubview:appIcon];
+        appIcon.wantsLayer = YES;
+        appIcon.layer.cornerRadius = 12;
+        appIcon.layer.masksToBounds = YES;
+        [iconHost addSubview:appIcon];
 
-        NSView *badgeBg = [[NSView alloc] initWithFrame:NSMakeRect(48, 192, 26, 26)];
+        NSView *badgeBg = [NSView new];
+        badgeBg.translatesAutoresizingMaskIntoConstraints = NO;
         badgeBg.wantsLayer = YES;
-        badgeBg.layer.cornerRadius = 13;
-        badgeBg.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
-        [v addSubview:badgeBg];
+        badgeBg.layer.cornerRadius = 14;
+        badgeBg.layer.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.16].CGColor;
+        badgeBg.layer.borderWidth = 1;
+        badgeBg.layer.borderColor = [NSColor.windowBackgroundColor colorWithAlphaComponent:0.85].CGColor;
+        [iconHost addSubview:badgeBg];
+        self.iconBadge = badgeBg;
 
         self.icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"touchid" accessibilityDescription:@"Fingerprint"]];
-        self.icon.frame = NSMakeRect(50, 194, 22, 22);
-        self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
+        self.icon.translatesAutoresizingMaskIntoConstraints = NO;
+        self.icon.wantsLayer = YES;
+        self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium];
         self.icon.contentTintColor = NSColor.controlAccentColor;
-        [v addSubview:self.icon];
+        [badgeBg addSubview:self.icon];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [appIcon.topAnchor constraintEqualToAnchor:iconHost.topAnchor],
+            [appIcon.leadingAnchor constraintEqualToAnchor:iconHost.leadingAnchor],
+            [appIcon.widthAnchor constraintEqualToConstant:54],
+            [appIcon.heightAnchor constraintEqualToConstant:54],
+            [badgeBg.trailingAnchor constraintEqualToAnchor:iconHost.trailingAnchor],
+            [badgeBg.bottomAnchor constraintEqualToAnchor:iconHost.bottomAnchor],
+            [badgeBg.widthAnchor constraintEqualToConstant:28],
+            [badgeBg.heightAnchor constraintEqualToConstant:28],
+            [self.icon.centerXAnchor constraintEqualToAnchor:badgeBg.centerXAnchor],
+            [self.icon.centerYAnchor constraintEqualToAnchor:badgeBg.centerYAnchor],
+            [self.icon.widthAnchor constraintEqualToConstant:20],
+            [self.icon.heightAnchor constraintEqualToConstant:20],
+        ]];
     } else {
+        NSView *badgeBg = [NSView new];
+        badgeBg.translatesAutoresizingMaskIntoConstraints = NO;
+        badgeBg.wantsLayer = YES;
+        badgeBg.layer.cornerRadius = 27;
+        badgeBg.layer.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.15].CGColor;
+        [iconHost addSubview:badgeBg];
+        self.iconBadge = badgeBg;
+
         self.icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"touchid" accessibilityDescription:@"Fingerprint"]];
-        self.icon.frame = NSMakeRect(20, 198, 52, 52);
-        self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:40 weight:NSFontWeightRegular];
+        self.icon.translatesAutoresizingMaskIntoConstraints = NO;
+        self.icon.wantsLayer = YES;
+        self.icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:30 weight:NSFontWeightMedium];
         self.icon.contentTintColor = NSColor.controlAccentColor;
-        [v addSubview:self.icon];
+        [badgeBg addSubview:self.icon];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [badgeBg.centerXAnchor constraintEqualToAnchor:iconHost.centerXAnchor],
+            [badgeBg.centerYAnchor constraintEqualToAnchor:iconHost.centerYAnchor],
+            [badgeBg.widthAnchor constraintEqualToConstant:54],
+            [badgeBg.heightAnchor constraintEqualToConstant:54],
+            [self.icon.centerXAnchor constraintEqualToAnchor:badgeBg.centerXAnchor],
+            [self.icon.centerYAnchor constraintEqualToAnchor:badgeBg.centerYAnchor],
+            [self.icon.widthAnchor constraintEqualToConstant:34],
+            [self.icon.heightAnchor constraintEqualToConstant:34],
+        ]];
     }
 
     NSTextField *title = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:@"%@ wants to make changes.", requesting_app(m)]];
-    title.font = [NSFont boldSystemFontOfSize:13]; title.frame = NSMakeRect(86, 226, 314, 22); [v addSubview:title];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+    [bg addSubview:title];
+
     BOOL warn = NO;
     NSString *origin = requester_origin(m, &warn);
     NSTextField *orig = [NSTextField labelWithString:[NSString stringWithFormat:@"%@%@", warn ? @"⚠︎ " : @"", origin]];
-    orig.font = [NSFont systemFontOfSize:11]; orig.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    orig.translatesAutoresizingMaskIntoConstraints = NO;
+    orig.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+    orig.lineBreakMode = NSLineBreakByTruncatingMiddle;
     orig.textColor = warn ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
     orig.toolTip = hint_string(m, "client-path");
-    orig.frame = NSMakeRect(86, 206, 314, 18); [v addSubview:orig];
-    NSTextField *info = [NSTextField wrappingLabelWithString:@"Touch the fingerprint sensor or enter an administrator's password to allow this."];
-    info.font = [NSFont systemFontOfSize:11]; info.frame = NSMakeRect(86, 172, 314, 32); [v addSubview:info];
+    [bg addSubview:orig];
 
-    self.userField = [[NSTextField alloc] initWithFrame:NSMakeRect(86, 130, 314, 24)];
-    self.userField.placeholderString = @"User Name"; self.userField.stringValue = self.selfUser; [v addSubview:self.userField];
-    self.passField = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(86, 98, 314, 24)];
-    self.passField.placeholderString = @"Password"; self.passField.target = self; self.passField.action = @selector(okPressed:);
-    [v addSubview:self.passField];
+    NSTextField *info = [NSTextField wrappingLabelWithString:@"Touch the fingerprint sensor or enter an administrator's password to allow this."];
+    info.translatesAutoresizingMaskIntoConstraints = NO;
+    info.font = [NSFont systemFontOfSize:11.5];
+    info.textColor = NSColor.secondaryLabelColor;
+    [bg addSubview:info];
+
+    self.userField = [NSTextField new];
+    self.userField.translatesAutoresizingMaskIntoConstraints = NO;
+    self.userField.bezelStyle = NSTextFieldRoundedBezel;
+    self.userField.placeholderString = @"User Name";
+    self.userField.stringValue = self.selfUser;
+    [bg addSubview:self.userField];
+
+    self.passField = [NSSecureTextField new];
+    self.passField.translatesAutoresizingMaskIntoConstraints = NO;
+    self.passField.bezelStyle = NSTextFieldRoundedBezel;
+    self.passField.placeholderString = @"Password";
+    self.passField.target = self;
+    self.passField.action = @selector(okPressed:);
+    [bg addSubview:self.passField];
 
     self.status = [NSTextField labelWithString:@""];
-    self.status.font = [NSFont systemFontOfSize:11]; self.status.textColor = NSColor.secondaryLabelColor;
-    self.status.frame = NSMakeRect(86, 66, 314, 20); [v addSubview:self.status];
+    self.status.translatesAutoresizingMaskIntoConstraints = NO;
+    self.status.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    self.status.textColor = NSColor.secondaryLabelColor;
+    self.status.lineBreakMode = NSLineBreakByTruncatingTail;
+    [bg addSubview:self.status];
 
     NSButton *ok = [NSButton buttonWithTitle:@"OK" target:self action:@selector(okPressed:)];
-    ok.keyEquivalent = @"\r"; ok.frame = NSMakeRect(310, 16, 90, 32); [v addSubview:ok];
+    ok.translatesAutoresizingMaskIntoConstraints = NO;
+    ok.bezelStyle = NSBezelStyleRounded;
+    ok.keyEquivalent = @"\r";
+    [bg addSubview:ok];
+
     NSButton *cancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancelPressed:)];
-    cancel.keyEquivalent = @"\033"; cancel.frame = NSMakeRect(214, 16, 90, 32); [v addSubview:cancel];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    cancel.bezelStyle = NSBezelStyleRounded;
+    cancel.keyEquivalent = @"\033";
+    [bg addSubview:cancel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [iconHost.leadingAnchor constraintEqualToAnchor:bg.leadingAnchor constant:20],
+        [iconHost.topAnchor constraintEqualToAnchor:bg.topAnchor constant:26],
+        [iconHost.widthAnchor constraintEqualToConstant:62],
+        [iconHost.heightAnchor constraintEqualToConstant:62],
+
+        [title.leadingAnchor constraintEqualToAnchor:iconHost.trailingAnchor constant:16],
+        [title.trailingAnchor constraintEqualToAnchor:bg.trailingAnchor constant:-22],
+        [title.topAnchor constraintEqualToAnchor:bg.topAnchor constant:26],
+
+        [orig.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [orig.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [orig.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
+
+        [info.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [info.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [info.topAnchor constraintEqualToAnchor:orig.bottomAnchor constant:8],
+
+        [self.userField.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [self.userField.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [self.userField.topAnchor constraintEqualToAnchor:info.bottomAnchor constant:14],
+        [self.userField.heightAnchor constraintEqualToConstant:24],
+
+        [self.passField.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [self.passField.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [self.passField.topAnchor constraintEqualToAnchor:self.userField.bottomAnchor constant:8],
+        [self.passField.heightAnchor constraintEqualToConstant:24],
+
+        [self.status.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [self.status.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [self.status.topAnchor constraintEqualToAnchor:self.passField.bottomAnchor constant:10],
+
+        [ok.trailingAnchor constraintEqualToAnchor:bg.trailingAnchor constant:-22],
+        [ok.bottomAnchor constraintEqualToAnchor:bg.bottomAnchor constant:-18],
+        [ok.widthAnchor constraintEqualToConstant:84],
+
+        [cancel.trailingAnchor constraintEqualToAnchor:ok.leadingAnchor constant:-10],
+        [cancel.bottomAnchor constraintEqualToAnchor:ok.bottomAnchor],
+        [cancel.widthAnchor constraintEqualToConstant:84],
+    ]];
 
     [w center];
     w.initialFirstResponder = self.passField;
@@ -398,11 +585,16 @@ static void invoke_grant(Mech *m) {
     NSString *user = ctx_string(m, kAuthorizationEnvironmentUsername);
     struct passwd *p = user.length ? getpwnam(user.UTF8String) : NULL;
     BOOL ok = NO;
+    NSString *fpPass = nil;
     if (p && user_is_admin(p->pw_uid)) {
         if ([method isEqualToString:@"fingerprint"]) {
             NSString *nonce = ctx_string(m, CTX_NONCE);
-            NSDictionary *r = nonce.length ? daemon_call_once(@{@"op": @"consume_match", @"nonce": nonce, @"uid": @(p->pw_uid)}, 5) : nil;
+            NSDictionary *r = nonce.length ? daemon_call_once(@{@"op": @"consume_match", @"nonce": nonce, @"uid": @(p->pw_uid), @"include_cred": @YES}, 5) : nil;
             ok = [r[@"ok"] boolValue] && [r[@"valid"] boolValue];
+            if (ok && [r[@"password"] isKindOfClass:[NSString class]]) {
+                NSString *cand = r[@"password"];
+                if (cand.length) fpPass = cand;
+            }
             logline(@"grant: fingerprint for %@ -> %@", user, ok ? @"accepted (daemon confirmed the match)" : @"rejected");
         } else if ([method isEqualToString:@"password"]) {
             NSString *pw = ctx_string(m, CTX_PASS);
@@ -415,14 +607,15 @@ static void invoke_grant(Mech *m) {
     } else {
         logline(@"grant: %@ is not an administrator (method %@) -> rejected", user ?: @"(none)", method ?: @"(none)");
     }
-    NSString *pwOK = (ok && [method isEqualToString:@"password"]) ? ctx_string(m, CTX_PASS) : nil;
+    NSString *pwOK = fpPass ?: ((ok && [method isEqualToString:@"password"]) ? ctx_string(m, CTX_PASS) : nil);
     ctx_set(m, CTX_PASS, @"", 0);                     // our private copy is always cleared
     ctx_set(m, CTX_NONCE, @"", 0);
     ctx_set(m, CTX_FAILED, ok ? @"0" : @"1", 0);
     if (ok) set_identity(m, user, p);
-    // Password approvals behave like Apple's dialog: the requesting app may extract the password it was given.
-    // Fingerprint approvals carry none, which is why password-consuming panes are excluded from enable-admin.
+    // Password approvals (and fingerprint approvals backed by the opt-in Root Vault) provide an extractable password.
     if (pwOK.length) ctx_set(m, kAuthorizationEnvironmentPassword, pwOK, kAuthorizationContextFlagExtractable);
+    fpPass = nil;
+    pwOK = nil;
     m->plugin->cb->SetResult(m->engine, ok ? kAuthorizationResultAllow : kAuthorizationResultDeny);
 }
 

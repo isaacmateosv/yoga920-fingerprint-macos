@@ -424,11 +424,16 @@ struct IntegrationsPane: View {
                     Text("Replaces only the authentication dialog while keeping Apple's authorization rules, timeouts, and password fallback. Covered prompts:")
                         .font(.caption).foregroundStyle(.secondary)
                     FlowBadgeRow(items: coveredRights)
-                    Text("Users & Groups and Privacy & Security (FileVault) intentionally remain password-only because those panes extract your account password.")
+                    Text(model.hasUnlockCred
+                         ? "Root Unlock Credential is saved — Users & Groups and Privacy & Security can also use fingerprint when synced."
+                         : "Users & Groups and Privacy & Security (FileVault) remain password-only unless you save your account password in the Root Unlock Vault below.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+
+                // Opt-in Root Unlock Credential Vault
+                UnlockVaultCard(model: model)
 
                 // On-demand Spotlight-style Touch Fill pill
                 TouchFillCard(
@@ -502,6 +507,105 @@ struct IntegrationsPane: View {
     }
 }
 
+struct UnlockVaultCard: View {
+    @ObservedObject var model: AppModel
+    @State private var showingSheet = false
+    @State private var draftPassword = ""
+    @State private var busy = false
+    @State private var errorMsg: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Root Unlock Credential", systemImage: "key.shield")
+                    .font(.headline)
+                Text(model.hasUnlockCred ? "Saved" : "Not Set")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(model.hasUnlockCred ? .green : .secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background((model.hasUnlockCred ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+                Spacer()
+                if model.hasUnlockCred && model.adminEnabled {
+                    Button("Sync Admin Panes") {
+                        model.syncAdminPanes()
+                    }
+                    .controlSize(.small)
+                    .disabled(model.setupBusy)
+                }
+            }
+
+            Text("Opt-in root-only AES-256-GCM encrypted copy of your macOS login password (key in System Keychain, verified via OpenDirectory). Unlocks password-extracting System Settings panes and prepares seamless Lock Screen / Passwords integration.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Button(model.hasUnlockCred ? "Update Password…" : "Save Mac Password…") {
+                    draftPassword = ""
+                    errorMsg = nil
+                    showingSheet = true
+                }
+                .disabled(!model.online)
+                if model.hasUnlockCred {
+                    Button("Clear", role: .destructive) {
+                        model.clearUnlockCred()
+                    }
+                    .disabled(!model.online)
+                }
+            }
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .sheet(isPresented: $showingSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Save macOS Login Password")
+                    .font(.title3.bold())
+                Text("Verified locally against OpenDirectory and encrypted by root (`yogafpd`) in `/Library/Application Support/yoga-fp/creds`. Only released after a live fingerprint match.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                SecureField("macOS Account Password", text: $draftPassword)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { submit() }
+                if let errorMsg {
+                    Text(errorMsg)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") {
+                        draftPassword = ""
+                        showingSheet = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Button(busy ? "Verifying…" : "Verify & Save") { submit() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(draftPassword.isEmpty || busy)
+                }
+            }
+            .padding(22)
+            .frame(width: 390)
+        }
+    }
+
+    private func submit() {
+        guard !draftPassword.isEmpty, !busy else { return }
+        busy = true
+        errorMsg = nil
+        let pw = draftPassword
+        model.setUnlockCred(password: pw) { ok, err in
+            busy = false
+            if ok {
+                draftPassword = ""
+                showingSheet = false
+            } else {
+                errorMsg = err ?? "Incorrect password"
+            }
+        }
+    }
+}
+
 struct TouchFillCard: View {
     @ObservedObject var touchFill: TouchFillController
     let enrolled: Bool
@@ -509,6 +613,7 @@ struct TouchFillCard: View {
     let sensorReady: Bool
 
     @State private var showingPasswordSheet = false
+    @State private var draftLabel = "Mac Login"
     @State private var draftPassword = ""
     @State private var saveError = false
 
@@ -530,12 +635,47 @@ struct TouchFillCard: View {
                     .disabled(!touchFill.hasSavedPassword || !enrolled)
             }
 
-            Text("Press \(touchFill.shortcut.label) in any browser, VPN, Electron, or standard app password field to open a Spotlight-style pill, touch the sensor, and auto-paste — zero background polling. Native Terminal sudo and Admin Dialogs stay completely independent.")
+            Text("Press \(touchFill.shortcut.label) in any browser, VPN, Electron, or standard app password field to open a Spotlight-style pill, touch the sensor, and auto-paste — zero background polling. With multiple entries, press ↑/↓ or Tab to switch while armed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            if !touchFill.entries.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(touchFill.entries, id: \.self) { label in
+                            let selected = (label == touchFill.selectedLabel)
+                            HStack(spacing: 4) {
+                                Button {
+                                    touchFill.selectedLabel = label
+                                } label: {
+                                    Text(label)
+                                        .font(.caption.weight(selected ? .semibold : .regular))
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    touchFill.removePassword(label: label)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Remove \(label)")
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                            )
+                        }
+                    }
+                }
+            }
+
             HStack(spacing: 8) {
-                Button(touchFill.hasSavedPassword ? "Update Password…" : "Save Password…") {
+                Button(touchFill.hasSavedPassword ? "Add / Update Entry…" : "Save Password…") {
+                    draftLabel = touchFill.hasSavedPassword ? "" : "Mac Login"
                     draftPassword = ""
                     saveError = false
                     showingPasswordSheet = true
@@ -545,7 +685,7 @@ struct TouchFillCard: View {
                         touchFill.trigger()
                     }
                     .disabled(!touchFill.enabled || !online || !sensorReady || !enrolled)
-                    Button("Remove", role: .destructive) {
+                    Button("Clear All", role: .destructive) {
                         touchFill.removePassword()
                     }
                 }
@@ -587,7 +727,7 @@ struct TouchFillCard: View {
                 }
             }
 
-            Text("Stored only in your encrypted macOS Login Keychain. Apple Passwords & Secure Input lock screens forbid paste and synthetic typing under full SIP.")
+            Text("Stored only in your encrypted macOS Login Keychain (`WhenUnlockedThisDeviceOnly`).")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -596,12 +736,14 @@ struct TouchFillCard: View {
         .onAppear { touchFill.refreshStatus() }
         .sheet(isPresented: $showingPasswordSheet) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(touchFill.hasSavedPassword ? "Update Touch Fill Password" : "Save Touch Fill Password")
+                Text("Save Touch Fill Entry")
                     .font(.title3.bold())
                 Text("Saved locally in your encrypted macOS Login Keychain (`WhenUnlockedThisDeviceOnly`). Only read after your fingerprint matches.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                SecureField("Password", text: $draftPassword)
+                TextField("Label (e.g. Mac Login, Work VPN, SSH)", text: $draftLabel)
+                    .textFieldStyle(.roundedBorder)
+                SecureField("Password / Secret", text: $draftPassword)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { saveDraft() }
                 if saveError {
@@ -619,17 +761,18 @@ struct TouchFillCard: View {
                     Button("Save") { saveDraft() }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(draftPassword.isEmpty)
+                        .disabled(draftPassword.isEmpty || draftLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(22)
-            .frame(width: 360)
+            .frame(width: 380)
         }
     }
 
     private func saveDraft() {
-        guard !draftPassword.isEmpty else { return }
-        if touchFill.savePassword(draftPassword) {
+        let label = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, !draftPassword.isEmpty else { return }
+        if touchFill.savePassword(draftPassword, label: label) {
             draftPassword = ""
             saveError = false
             showingPasswordSheet = false

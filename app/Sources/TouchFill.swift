@@ -11,9 +11,14 @@ import ApplicationServices
 
 enum TouchFillVault {
     private static let service = "com.yogafp.touchfill"
-    private static var account: String { NSUserName() }
+    private static let labelsKey = "touchFillEntryLabels"
+    private static let legacyLabel = "Mac Login"
 
-    static var hasPassword: Bool {
+    private static func accountKey(for label: String) -> String {
+        "\(NSUserName()):\(label)"
+    }
+
+    private static func itemExists(account: String) -> Bool {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -25,21 +30,7 @@ enum TouchFillVault {
         return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess
     }
 
-    static func save(_ password: String) -> Bool {
-        guard !password.isEmpty, let data = password.data(using: .utf8) else { return false }
-        remove()
-        let attrs: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrLabel as String: "YogaFP Touch Fill Password",
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
-        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
-    }
-
-    static func load() -> String? {
+    private static func loadAccount(_ account: String) -> String? {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -53,8 +44,22 @@ enum TouchFillVault {
         return String(data: data, encoding: .utf8)
     }
 
+    private static func saveAccount(_ password: String, account: String, label: String) -> Bool {
+        guard !password.isEmpty, let data = password.data(using: .utf8) else { return false }
+        _ = deleteAccount(account)
+        let attrs: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrLabel as String: "YogaFP Touch Fill: \(label)",
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    }
+
     @discardableResult
-    static func remove() -> Bool {
+    private static func deleteAccount(_ account: String) -> Bool {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -62,6 +67,67 @@ enum TouchFillVault {
         ]
         let st = SecItemDelete(q as CFDictionary)
         return st == errSecSuccess || st == errSecItemNotFound
+    }
+
+    private static func migrateLegacyIfNeeded() {
+        let stored = UserDefaults.standard.stringArray(forKey: labelsKey) ?? []
+        guard stored.isEmpty else { return }
+        let legacyAcct = NSUserName()
+        if let legacySecret = loadAccount(legacyAcct), !legacySecret.isEmpty {
+            if saveAccount(legacySecret, account: accountKey(for: legacyLabel), label: legacyLabel) {
+                UserDefaults.standard.set([legacyLabel], forKey: labelsKey)
+                deleteAccount(legacyAcct)
+            }
+        }
+    }
+
+    static func entries() -> [String] {
+        migrateLegacyIfNeeded()
+        let raw = UserDefaults.standard.stringArray(forKey: labelsKey) ?? []
+        let present = raw.filter { itemExists(account: accountKey(for: $0)) }
+        if present != raw {
+            UserDefaults.standard.set(present, forKey: labelsKey)
+        }
+        return present
+    }
+
+    static var hasPassword: Bool { !entries().isEmpty }
+
+    static func save(_ password: String, label: String = legacyLabel) -> Bool {
+        let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !password.isEmpty else { return false }
+        migrateLegacyIfNeeded()
+        guard saveAccount(password, account: accountKey(for: clean), label: clean) else { return false }
+        var cur = UserDefaults.standard.stringArray(forKey: labelsKey) ?? []
+        if !cur.contains(clean) {
+            cur.append(clean)
+            UserDefaults.standard.set(cur, forKey: labelsKey)
+        }
+        return true
+    }
+
+    static func load(label: String? = nil) -> String? {
+        let list = entries()
+        let target = label.flatMap { list.contains($0) ? $0 : nil } ?? list.first
+        guard let target else { return nil }
+        return loadAccount(accountKey(for: target))
+    }
+
+    @discardableResult
+    static func remove(label: String? = nil) -> Bool {
+        migrateLegacyIfNeeded()
+        if let label {
+            let ok = deleteAccount(accountKey(for: label))
+            var cur = UserDefaults.standard.stringArray(forKey: labelsKey) ?? []
+            cur.removeAll { $0 == label }
+            UserDefaults.standard.set(cur, forKey: labelsKey)
+            return ok
+        }
+        let cur = UserDefaults.standard.stringArray(forKey: labelsKey) ?? []
+        for l in cur { deleteAccount(accountKey(for: l)) }
+        deleteAccount(NSUserName())
+        UserDefaults.standard.removeObject(forKey: labelsKey)
+        return true
     }
 }
 
@@ -270,6 +336,10 @@ final class TouchFillController: ObservableObject {
             syncHotKey()
         }
     }
+    @Published var entries: [String] = []
+    @Published var selectedLabel: String {
+        didSet { UserDefaults.standard.set(selectedLabel, forKey: "touchFillSelectedLabel") }
+    }
     @Published var hasSavedPassword: Bool = false
     @Published var accessibilityGranted: Bool = false
 
@@ -294,12 +364,17 @@ final class TouchFillController: ObservableObject {
         let savedShortcut = UserDefaults.standard.string(forKey: "touchFillShortcut")
             .flatMap(TouchFillShortcut.init(rawValue:)) ?? .optionSpace
         self.shortcut = savedShortcut
+        self.selectedLabel = UserDefaults.standard.string(forKey: "touchFillSelectedLabel") ?? "Mac Login"
         refreshStatus()
         syncHotKey()
     }
 
     func refreshStatus() {
-        hasSavedPassword = TouchFillVault.hasPassword
+        entries = TouchFillVault.entries()
+        hasSavedPassword = !entries.isEmpty
+        if let first = entries.first, !entries.contains(selectedLabel) {
+            selectedLabel = first
+        }
         accessibilityGranted = TouchFillPaster.accessibilityGranted
         if !hasSavedPassword && enabled {
             enabled = false
@@ -307,17 +382,41 @@ final class TouchFillController: ObservableObject {
         syncHotKey()
     }
 
-    func savePassword(_ password: String) -> Bool {
-        let ok = TouchFillVault.save(password)
+    func savePassword(_ password: String, label: String = "Mac Login") -> Bool {
+        let ok = TouchFillVault.save(password, label: label)
+        if ok {
+            selectedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         refreshStatus()
         if ok && !enabled { enabled = true }
         return ok
     }
 
-    func removePassword() {
-        TouchFillVault.remove()
-        enabled = false
+    func removePassword(label: String? = nil) {
+        TouchFillVault.remove(label: label)
+        if label == nil || TouchFillVault.entries().isEmpty {
+            enabled = false
+        }
         refreshStatus()
+    }
+
+    func cycleEntry(step: Int) {
+        guard phase == .armed, entries.count > 1 else { return }
+        let idx = entries.firstIndex(of: selectedLabel) ?? 0
+        let next = (idx + step % entries.count + entries.count) % entries.count
+        selectedLabel = entries[next]
+        titleText = armedTitle()
+        subtitleText = armedSubtitle()
+        updatePill()
+    }
+
+    private func armedTitle() -> String {
+        entries.count > 1 ? "Touch sensor · \(selectedLabel)" : "Touch sensor to fill"
+    }
+
+    private func armedSubtitle() -> String {
+        let base = accessibilityGranted ? "Auto-paste into \(targetAppName)" : "Copy for \(targetAppName) · ⌘V"
+        return entries.count > 1 ? "↑↓ switch (\(entries.count)) · \(base)" : base
     }
 
     private func syncHotKey() {
@@ -370,8 +469,8 @@ final class TouchFillController: ObservableObject {
         dismissWork?.cancel()
         activeCall?.cancel()
         phase = .armed
-        titleText = "Touch sensor to fill"
-        subtitleText = accessibilityGranted ? "Auto-paste into \(appName)" : "Copy for \(appName) · ⌘V"
+        titleText = armedTitle()
+        subtitleText = armedSubtitle()
         showPill()
         installDismissMonitors()
 
@@ -381,7 +480,7 @@ final class TouchFillController: ObservableObject {
             guard let self, self.phase == .armed else { return }
             switch ev["event"] as? String {
             case "place":
-                self.titleText = "Touch sensor to fill"
+                self.titleText = self.armedTitle()
             case "lift":
                 self.titleText = (ev["msg"] as? String) ?? "Lift your finger"
             case "nomatch", "partial":
@@ -399,7 +498,8 @@ final class TouchFillController: ObservableObject {
             self.removeDismissMonitors()
 
             if r["ok"] as? Bool == true, r["match"] as? Bool == true {
-                guard let secret = TouchFillVault.load(), !secret.isEmpty else {
+                let label = self.selectedLabel
+                guard let secret = TouchFillVault.load(label: label), !secret.isEmpty else {
                     self.showTransient(.failed, title: "No saved password", subtitle: "Save one in YogaFP Settings", delay: 1.6)
                     return
                 }
@@ -410,7 +510,7 @@ final class TouchFillController: ObservableObject {
                 case .autoPasted:
                     self.showTransient(.filled,
                                        title: finger.map { "Filled · \($0)" } ?? "Filled",
-                                       subtitle: "Inserted into \(self.targetAppName)",
+                                       subtitle: "\(label) → \(self.targetAppName)",
                                        delay: 0.70)
                 case .copiedOnly:
                     self.showTransient(.copied,
@@ -467,11 +567,21 @@ final class TouchFillController: ObservableObject {
         escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] ev in
             if ev.keyCode == 53 { // Esc
                 Task { @MainActor in self?.cancel() }
+            } else if ev.keyCode == 126 { // Up arrow
+                Task { @MainActor in self?.cycleEntry(step: -1) }
+            } else if ev.keyCode == 125 || ev.keyCode == 48 { // Down arrow or Tab
+                Task { @MainActor in self?.cycleEntry(step: 1) }
             }
         }
         escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
             if ev.keyCode == 53 {
                 Task { @MainActor in self?.cancel() }
+                return nil
+            } else if ev.keyCode == 126 {
+                Task { @MainActor in self?.cycleEntry(step: -1) }
+                return nil
+            } else if ev.keyCode == 125 || ev.keyCode == 48 {
+                Task { @MainActor in self?.cycleEntry(step: 1) }
                 return nil
             }
             return ev

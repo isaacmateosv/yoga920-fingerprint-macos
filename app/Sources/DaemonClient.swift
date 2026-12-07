@@ -45,7 +45,7 @@ struct HistoryItem: Identifiable, Equatable {
     let finger: String?
 
     var isPositive: Bool {
-        outcome == "match" || outcome == "ok" || outcome == "enrolled" || outcome == "added" || outcome == "improved" || outcome == "renamed"
+        outcome == "match" || outcome == "ok" || outcome == "enrolled" || outcome == "added" || outcome == "improved" || outcome == "renamed" || outcome == "saved"
     }
 
     var displayService: String {
@@ -54,6 +54,7 @@ struct HistoryItem: Identifiable, Equatable {
         case "admin": return "Admin Dialog"
         case "verify": return "Sensor Test"
         case "password": return "Password Refresh"
+        case "vault": return "Root Unlock Vault"
         case "manage": return "YogaFP"
         default: return service
         }
@@ -67,6 +68,8 @@ struct HistoryItem: Identifiable, Equatable {
         case "timeout": return "Timed out"
         case "cancelled": return "Used password"
         case "locked": return "Locked (password required)"
+        case "saved": return "Unlock credential saved"
+        case "cleared": return "Unlock credential cleared"
         case "enrolled": return finger.map { "Enrolled \($0)" } ?? "Enrolled"
         case "added": return finger.map { "Added \($0)" } ?? "Added finger"
         case "improved": return finger.map { "Improved \($0)" } ?? "Added touches"

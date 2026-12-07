@@ -176,11 +176,12 @@ cmd_install() {
         --only-binary=:all: pip -r "$HERE/requirements.txt"
   fi
 
-  # Native components: PAM module, self-check, authorization plugin
-  if [[ -f "$PB/pam_yogafp.so" && -f "$PB/pamcheck" && -d "$PB/YogaFPAuth.bundle" && -f "$PB/authtest" ]]; then
+  # Native components: PAM module, self-check, authorization plugin, OpenDirectory check helper
+  if [[ -f "$PB/pam_yogafp.so" && -f "$PB/pamcheck" && -d "$PB/YogaFPAuth.bundle" && -f "$PB/authtest" && -f "$PB/yogafp-odcheck" ]]; then
     cp "$PB/pam_yogafp.so" "$PB/pamcheck" "$PREFIX.new/"
     ditto "$PB/YogaFPAuth.bundle" "$PREFIX.new/YogaFPAuth.bundle"
     cp "$PB/authtest" "$PREFIX.new/YogaFP Self-Check"
+    cp "$PB/yogafp-odcheck" "$PREFIX.new/yogafp-odcheck"
   else
     command -v cc >/dev/null || die "a C compiler is required (xcode-select --install), or use the .pkg"
     local build; build="$(mktemp -d)"; cp "$HERE/pam/"*.c "$HERE/pam/Makefile" "$build/"
@@ -188,7 +189,10 @@ cmd_install() {
     cp "$build/pamcheck" "$build/pam_yogafp.so" "$PREFIX.new/"; rm -rf "$build"
     build="$(mktemp -d)"; cp "$HERE/authplugin/"* "$build/"
     make -s -C "$build" >/dev/null || die "building the authorization plugin failed"
-    ditto "$build/YogaFPAuth.bundle" "$PREFIX.new/YogaFPAuth.bundle"; cp "$build/authtest" "$PREFIX.new/YogaFP Self-Check"; rm -rf "$build"
+    ditto "$build/YogaFPAuth.bundle" "$PREFIX.new/YogaFPAuth.bundle"
+    cp "$build/authtest" "$PREFIX.new/YogaFP Self-Check"
+    cp "$build/yogafp-odcheck" "$PREFIX.new/yogafp-odcheck"
+    rm -rf "$build"
   fi
   # admin helper for later enable/disable steps (used by the menu bar app's setup assistant)
   cp "$0" "$PREFIX.new/yogafp-admin.sh"; chmod 755 "$PREFIX.new/yogafp-admin.sh"
@@ -474,6 +478,43 @@ cmd_admin_test_remove() {
   say "test right removed"
 }
 
+user_has_unlock_cred() {
+  local user="$1"
+  [[ -S "$SOCK" ]] && sudo -u "$user" "$BIN" status 2>/dev/null | grep -q '"has_unlock_cred": true'
+}
+
+apply_password_panes() {
+  local enable="$1" r cls grp
+  mkdir -p "$AUTHDB_BACKUP"; chmod 700 "$AUTHDB_BACKUP"
+  for r in "${NEEDS_PASSWORD_RIGHTS[@]}"; do
+    if [[ ! -f "$AUTHDB_BACKUP/$r.plist" ]]; then
+      security authorizationdb read "$r" > "$AUTHDB_BACKUP/$r.plist" 2>/dev/null || continue
+    fi
+    if [[ "$enable" == yes ]]; then
+      cls=$(/usr/libexec/PlistBuddy -c "Print :class" "$AUTHDB_BACKUP/$r.plist" 2>/dev/null || true)
+      grp=$(/usr/libexec/PlistBuddy -c "Print :group" "$AUTHDB_BACKUP/$r.plist" 2>/dev/null || true)
+      if [[ "$cls" == user && "$grp" == admin ]]; then
+        with_mechanisms "$AUTHDB_BACKUP/$r.plist" | security authorizationdb write "$r" >/dev/null 2>&1 || warn "could not update $r"
+      fi
+    else
+      security authorizationdb write "$r" < "$AUTHDB_BACKUP/$r.plist" >/dev/null 2>&1 || true
+    fi
+  done
+}
+
+cmd_sync_admin_panes() {
+  need_root
+  local user; user="$(target_user)"
+  security authorizationdb read system.privilege.admin 2>/dev/null | grep -q 'YogaFPAuth:' || return 0
+  if [[ -n "${ALL_PANES:-}" ]] || user_has_unlock_cred "$user"; then
+    apply_password_panes yes
+    say "Enabled password-backed panes (Users & Groups, Privacy & Security)"
+  else
+    apply_password_panes no
+    say "Restored Users & Groups and Privacy & Security to standard password prompt"
+  fi
+}
+
 cmd_enable_admin() {
   need_root
   # --app-tested: the menu bar app ran both self-check tests itself, in the user's desktop session (an elevated
@@ -491,7 +532,7 @@ cmd_enable_admin() {
     fi
   done
   local x
-  for x in "${NEEDS_PASSWORD_RIGHTS[@]}" "${RETIRED_RIGHTS[@]}"; do   # undo an older version that switched these
+  for x in "${RETIRED_RIGHTS[@]}"; do   # undo an older version that switched these
     [[ -f "$AUTHDB_BACKUP/$x.plist" ]] && security authorizationdb write "$x" < "$AUTHDB_BACKUP/$x.plist" >/dev/null 2>&1 \
       && say "restored $x (keeps Apple's standard definition)"
   done
@@ -509,6 +550,12 @@ cmd_enable_admin() {
     [[ "$(security authorizationdb read "$r" 2>/dev/null | grep -c 'YogaFPAuth:')" == 2 ]] \
       || { cmd_disable_admin; die "$r was not stored as expected; restored"; }
   done
+  if [[ -n "${ALL_PANES:-}" ]] || user_has_unlock_cred "$user"; then
+    apply_password_panes yes
+    eligible+=("${NEEDS_PASSWORD_RIGHTS[@]}")
+  else
+    apply_password_panes no
+  fi
   if [[ -n "${APP_TESTED:-}" ]]; then
     say "Enabled for ${#eligible[@]} admin prompts (tested by the YogaFP app): ${eligible[*]}"
     return 0
@@ -553,6 +600,7 @@ while [[ $# -gt 0 ]]; do
     --purge) PURGE=--purge; shift ;;
     --user) OPT_USER="$2"; shift 2 ;;
     --app-tested) APP_TESTED=1; shift ;;
+    --all-panes) ALL_PANES=1; shift ;;
     *) die "unknown option $1" ;;
   esac
 done
@@ -567,6 +615,7 @@ case "$cmd" in
   admin-test-remove) cmd_admin_test_remove ;;
   enable-admin) cmd_enable_admin ;;
   disable-admin) cmd_disable_admin ;;
+  sync-admin-panes) cmd_sync_admin_panes ;;
   status) cmd_status ;;
   *) sed -n '2,12p' "$0"; exit 1 ;;
 esac

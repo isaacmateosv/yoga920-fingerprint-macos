@@ -81,7 +81,8 @@ def run():
     tmp = tempfile.mkdtemp(prefix='yogafp-test-')
     store = core.Store(tmp, system_keychain=False, key_bytes=os.urandom(32))
     fs = FakeSensor()
-    d = daemon.Daemon(store=store, sensor=fs)
+    d = daemon.Daemon(store=store, sensor=fs,
+                      password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery')
     d.login_time = lambda uid: time.time()          # pretend the user just logged in with their password
     core.REGIONS[:] = SMALL_REGIONS
     me = os.getuid()
@@ -255,6 +256,52 @@ def run():
     n3 = os.urandom(16).hex(); d.record_match(n3, me); d.matches[n3] = (me, time.time() - 120)
     r = call({'op': 'consume_match', 'nonce': n3, 'uid': me}, 0)
     check('an expired match proof is rejected', r['ok'] and not r['valid'])
+
+    # Root Credential Vault (CredStore): OpenDirectory check, AAD binding, tamper, 48h window refresh, root-only consume
+    check('status starts with has_unlock_cred=False', not call({'op': 'status'}, me)['has_unlock_cred'])
+    r = call({'op': 'set_cred', 'password': 'wrong-password'}, me)
+    check('set_cred rejects wrong account password', not r['ok'] and 'incorrect' in r['error'])
+    d.login_time = lambda uid: time.time() - 49 * 3600
+    d.password_at.pop(me, None)
+    d.password_required.add(me)
+    r = call({'op': 'set_cred', 'password': 'correct-horse-battery'}, me)
+    check('set_cred accepts valid password and saves', r['ok'] and r['saved'] and d.creds.has(me))
+    check('set_cred refreshes 48h window and clears password_required', d.policy_block(me) is None)
+    check('cred file is 0600', oct(os.stat(d.creds.path(me)).st_mode & 0o777) == '0o600')
+    check('status reports has_unlock_cred=True', call({'op': 'status'}, me)['has_unlock_cred'])
+    # CredStore AAD uid-binding & tamper rejection
+    cred_other = me + 1
+    os.makedirs(os.path.dirname(d.creds.path(cred_other)), exist_ok=True)
+    open(d.creds.path(cred_other), 'wb').write(open(d.creds.path(me), 'rb').read())
+    try:
+        d.creds.load(cred_other); cred_swapped = False
+    except core.FPError:
+        cred_swapped = True
+    check('unlock cred copied to another uid fails authentication', cred_swapped)
+    raw_cred = bytearray(open(d.creds.path(me), 'rb').read())
+    raw_cred[-1] ^= 0xff
+    open(d.creds.path(cred_other), 'wb').write(raw_cred)
+    try:
+        d.creds.load(cred_other); cred_tampered = False
+    except core.FPError:
+        cred_tampered = True
+    check('tampered unlock cred ciphertext fails authentication', cred_tampered)
+    os.remove(d.creds.path(cred_other))
+    d.login_time = lambda uid: time.time()
+    # consume_match with include_cred=True
+    n_cred = os.urandom(16).hex()
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0; fs.touch(A, 6, -2, 2)
+    rv_cred = call({'op': 'verify', 'nonce': n_cred}, me)
+    r_nonroot = call({'op': 'consume_match', 'nonce': n_cred, 'uid': me, 'include_cred': True}, me)
+    check('non-root cannot consume_match with include_cred', not r_nonroot['ok'])
+    r_root_cred = call({'op': 'consume_match', 'nonce': n_cred, 'uid': me, 'include_cred': True}, 0)
+    check('root consumes match + unlock cred once',
+          rv_cred.get('match') and r_root_cred['ok'] and r_root_cred['valid']
+          and r_root_cred.get('password') == 'correct-horse-battery')
+    r_reuse = call({'op': 'consume_match', 'nonce': n_cred, 'uid': me, 'include_cred': True}, 0)
+    check('consume_match with include_cred cannot be reused', r_reuse['ok'] and not r_reuse['valid'] and 'password' not in r_reuse)
+    r = call({'op': 'clear_cred'}, me)
+    check('clear_cred deletes unlock credential', r['ok'] and r['cleared'] and not d.creds.has(me))
     r = call({'op': 'verify', 'nonce': 'not-hex!'}, me)
     check('malformed nonce is refused', not r['ok'])
     fs.touch(B, 0, 0, 0); fs.touch(B, 4, 4, 0); fs.touch(B, -4, 3, 0); n4 = os.urandom(16).hex()

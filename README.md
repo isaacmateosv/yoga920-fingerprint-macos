@@ -1,6 +1,6 @@
 # Lenovo Yoga 920 fingerprint on macOS — Synaptics/Validity 06cb:0081
 
-**yoga-fp (v0.5.7)**: native macOS fingerprint authentication for `sudo`, **13 macOS admin dialogs**, **Touch Fill Anywhere** (Spotlight-style floating pill), and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
+**yoga-fp (v0.6.0)**: native macOS fingerprint authentication for `sudo`, **up to 15 macOS admin dialogs**, **Touch Fill Anywhere** (multi-entry Spotlight pill), and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
 
 Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a live Touch ID HUD), an `AuthorizationPlugin` (`YogaFPAuth.bundle`) covering installers, App Store, app helpers, Keychain Access, and System Settings, a **regular native macOS app** (`YogaFP.app`) with an optional menu-bar companion, and a one-command installer. Built on a patched [python-validity](https://github.com/uunicorn/python-validity) plus a host-side RootSIFT + orientation-checked RANSAC matcher, because this sensor's 2016 firmware cannot match fingerprints on-chip.
 
@@ -154,16 +154,13 @@ After installing, the same commands are available as `sudo /usr/local/libexec/yo
   "App Store", "Installer", "Software Update") and shows its code-signing origin: *Apple system component*,
   *Signed by <developer>*, or an orange *⚠︎ Unsigned program* (with the path) — a cue to cancel anything unexpected.
 * Logs without secrets: `/var/log/yogafp-auth.log` (root step), `~/Library/Logs/yogafp-auth.log` (dialog).
-* **Password-only panes:** Users & Groups and Privacy & Security extract the administrator's *password* from the
-  approval (e.g. to create accounts or manage FileVault). A fingerprint approval carries no password, so these keep
-  the standard macOS dialog (`NEEDS_PASSWORD_RIGHTS` in `install.sh`). Storing your password to hand out on a match
-  would work around it, but is deliberately not done.
+* **Password-only panes (Users & Groups, Privacy & Security):** These panes extract the administrator's *password* from the authorization context. By default they keep Apple's standard password dialog (`NEEDS_PASSWORD_RIGHTS` in `install.sh`). If you opt in to the **Root Unlock Credential** (`yogafp cred set` or *Integrations & Security → Root Unlock Credential*), your OpenDirectory-verified password is encrypted with AES-256-GCM in `/Library/Application Support/yoga-fp/creds` and `sync-admin-panes` / `enable-admin` enables fingerprint for those panes too.
 * **Not possible:** the Passwords app, Keychain prompts, Apple Pay and the App Store use LocalAuthentication, which
   only accepts Apple's Touch ID hardware.
 
 ## Touch Fill Anywhere
 
-YogaFP includes an on-demand Spotlight-style **Touch Fill Anywhere** pill (`⌥Space`, `⌘\`, or `⌃⌥Space`, configurable in *Integrations & Security*). Press the shortcut in any standard app, browser, or VPN password field, touch the sensor, and YogaFP auto-pastes your Login Keychain–stored secret (restoring your previous clipboard automatically via concealed pasteboard types, or using `⌘V` copy-only mode if Accessibility is not granted). Secure Event Input fields (such as Apple Passwords) block synthetic `CGEvent` paste under full SIP.
+YogaFP includes an on-demand Spotlight-style **Touch Fill Anywhere** pill (`⌥Space`, `⌘\`, or `⌃⌥Space`, configurable in *Integrations & Security*). Save one or more named secrets in your Login Keychain (`WhenUnlockedThisDeviceOnly`), press the shortcut in any standard app, browser, or VPN password field (use `↑`/`↓` or `Tab` to switch entries while armed), touch the sensor, and YogaFP auto-pastes your secret (restoring your previous clipboard automatically via concealed pasteboard types, or using `⌘V` copy-only mode if Accessibility is not granted). Secure Event Input fields (such as Apple Passwords) block synthetic `CGEvent` paste under full SIP.
 
 ## Security model
 

@@ -52,8 +52,10 @@ def peer_pid(conn):
 
 
 class Daemon:
-    def __init__(self, store=None, sensor=None, async_adapt=False):
+    def __init__(self, store=None, sensor=None, async_adapt=False, password_verifier=None, creds=None):
         self.store = store or core.Store(DATA)
+        self.creds = creds or core.CredStore(self.store)
+        self.password_verifier = password_verifier or core.verify_od_password
         self.sensor = sensor
         self.async_adapt = async_adapt
         self.lock = threading.Lock()
@@ -375,7 +377,8 @@ class Daemon:
                     'auth_active': auth_active,
                     'auth_id': (a['id'] if auth_active else None),
                     'auth_service': (a['service'] if auth_active else None),
-                    'grant': self.grants.get(uid, 0) > time.time()}
+                    'grant': self.grants.get(uid, 0) > time.time(),
+                    'has_unlock_cred': self.creds.has(uid)}
 
         if op == 'history':
             return {'history': list(self.history.get(uid, []))}
@@ -445,7 +448,33 @@ class Daemon:
                 entry = self.matches.pop(nonce, None)
             ok = bool(entry and entry[0] == uid and time.time() - entry[1] <= self.MATCH_TTL)
             log.info('consume_match uid=%d %s', uid, 'ok' if ok else 'rejected')
-            return {'valid': ok}
+            res = {'valid': ok}
+            if ok and req.get('include_cred') and self.creds.has(uid):
+                try:
+                    res['password'] = self.creds.load(uid)
+                except core.FPError as e:
+                    log.warning('consume_match cred load failed uid=%d: %s', uid, e)
+            return res
+
+        if op == 'set_cred':
+            pw = req.get('password')
+            if not isinstance(pw, str) or not pw:
+                raise core.FPError('password required')
+            if not self.password_verifier(uid, pw):
+                raise core.FPError('incorrect account password')
+            self.creds.save(uid, pw)
+            self.note_password(uid)
+            self.record_history(uid, 'vault', 'saved')
+            self.notify_status(uid)
+            log.info('unlock credential saved for uid=%d', uid)
+            return {'saved': True, 'has_unlock_cred': True}
+
+        if op == 'clear_cred':
+            self.creds.delete(uid)
+            self.record_history(uid, 'vault', 'cleared')
+            self.notify_status(uid)
+            log.info('unlock credential cleared for uid=%d', uid)
+            return {'cleared': True, 'has_unlock_cred': False}
 
         if op == 'grant_enroll':
             if not is_root:

@@ -46,6 +46,7 @@ final class AppModel: ObservableObject {
     // System integration state
     @Published var sudoEnabled = false
     @Published var adminEnabled = false
+    @Published var hasUnlockCred = false
     @Published var loginItemEnabled = false
     @Published var keepInMenuBar: Bool {
         didSet { UserDefaults.standard.set(keepInMenuBar, forKey: "keepInMenuBar") }
@@ -182,6 +183,7 @@ final class AppModel: ObservableObject {
             self.failedAttempts = r["failed_attempts"] as? Int ?? 0
             self.failMax = r["fail_max"] as? Int ?? 5
             self.lockoutRemaining = r["lockout_remaining_s"] as? Int ?? 0
+            self.hasUnlockCred = r["has_unlock_cred"] as? Bool ?? false
 
             if let rawDetails = r["finger_details"] as? [[String: Any]] {
                 self.fingerDetails = rawDetails.compactMap { d in
@@ -673,6 +675,36 @@ final class AppModel: ObservableObject {
         runAdminHelper(["disable-admin"], title: "Turning off fingerprint for admin dialogs")
     }
 
+    func syncAdminPanes() {
+        runAdminHelper(["sync-admin-panes"], title: "Updating password-backed admin panes")
+    }
+
+    func setUnlockCred(password: String, completion: @escaping (Bool, String?) -> Void) {
+        DaemonCall().start(["op": "set_cred", "password": password], readTimeout: 8.0, onEvent: { _ in }) { [weak self] r in
+            guard let self else { return }
+            if r["ok"] as? Bool == true {
+                self.hasUnlockCred = true
+                self.refresh(checkIntegrations: true)
+                completion(true, nil)
+            } else {
+                completion(false, (r["error"] as? String) ?? "Could not save unlock credential")
+            }
+        }
+    }
+
+    func clearUnlockCred(completion: ((Bool, String?) -> Void)? = nil) {
+        DaemonCall().start(["op": "clear_cred"], readTimeout: 5.0, onEvent: { _ in }) { [weak self] r in
+            guard let self else { return }
+            if r["ok"] as? Bool == true {
+                self.hasUnlockCred = false
+                self.refresh(checkIntegrations: true)
+                completion?(true, nil)
+            } else {
+                completion?(false, (r["error"] as? String) ?? "Could not clear unlock credential")
+            }
+        }
+    }
+
     func toggleLoginItem() {
         do {
             if SMAppService.mainApp.status == .enabled {
@@ -700,7 +732,8 @@ final class AppModel: ObservableObject {
         Password Policy: \(passwordRemainingText)
         sudo PAM: \(sudoEnabled ? "enabled" : "disabled")
         Admin Dialogs: \(adminEnabled ? "enabled" : "disabled")
-        Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (saved: \(touchFill.hasSavedPassword), accessibility: \(touchFill.accessibilityGranted))
+        Root Unlock Vault: \(hasUnlockCred ? "saved" : "not saved")
+        Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (entries: \(touchFill.entries.count), accessibility: \(touchFill.accessibilityGranted))
         Login Item: \(loginItemEnabled ? "enabled" : "disabled")
         """
         NSPasteboard.general.clearContents()
@@ -709,7 +742,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.7" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.0" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }

@@ -10,13 +10,14 @@
   yogafp remove-finger NAME     remove one finger (confirm with an enrolled finger)
   yogafp test [tries]           print match scores (threshold tuning)
   yogafp delete                 delete your fingerprint data (confirms with your finger first)
+  yogafp cred set|clear|status  manage the opt-in root-encrypted unlock credential
   sudo yogafp grant-enroll [--uid N]   allow the invoking user (or uid N) to enroll for 5 minutes
   sudo yogafp setup             pair the sensor, load firmware, calibrate
   sudo yogafp set-threshold N   match threshold (default 12, minimum 10); use `yogafp test` to choose
   sudo yogafp set-method M [N]  best (per-touch) or mosaic (assembled template), optionally with threshold N
 Only numbers and prompts are ever printed; no image data leaves the daemon.
 """
-import os, sys, json, socket
+import os, sys, json, socket, getpass
 
 SOCK = os.environ.get('YOGAFP_SOCKET', '/var/run/yogafpd.sock')
 
@@ -110,6 +111,19 @@ def main(argv=None):
     if cmd == 'delete':
         if input('Delete your enrolled fingerprints? [y/N] ').strip().lower() != 'y':
             return 1
+    if cmd == 'cred':
+        sub = rest[0] if rest else 'status'
+        if sub == 'set':
+            pw = getpass.getpass('macOS account password (verified via OpenDirectory): ')
+            if not pw:
+                sys.exit('aborted')
+            req = {'op': 'set_cred', 'password': pw, **({'uid': req['uid']} if 'uid' in req else {})}
+        elif sub == 'clear':
+            req = {'op': 'clear_cred', **({'uid': req['uid']} if 'uid' in req else {})}
+        elif sub == 'status':
+            req = {'op': 'status', **({'uid': req['uid']} if 'uid' in req else {})}
+        else:
+            sys.exit('usage: yogafp cred [set|clear|status]')
     if cmd in ('-h', '--help', 'help'):
         print(__doc__)
         return 0
@@ -129,6 +143,9 @@ def main(argv=None):
         else:
             print('NO MATCH (%s)' % res.get('reason'))
         return 0 if res.get('match') else 2
+    if cmd == 'cred' and (not rest or rest[0] == 'status'):
+        print('Unlock credential:', 'saved' if res.get('has_unlock_cred') else 'not saved')
+        return 0
     print(json.dumps(out, indent=2))
     return 0
 

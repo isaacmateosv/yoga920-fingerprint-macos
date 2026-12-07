@@ -5,7 +5,7 @@ Privacy invariants (enforced here, relied on everywhere else):
   * Only SIFT keypoints/descriptors are persisted, AES-256-GCM encrypted with a random key held in a
     Keychain (System keychain when running as root). The key is handed to `security` on stdin.
 """
-import io, os, sys, time, getpass, secrets, subprocess, logging
+import io, os, sys, pwd, time, getpass, secrets, subprocess, logging
 
 import numpy as np
 import cv2
@@ -48,8 +48,13 @@ MAX_FINGERS = 3          # per account, like Touch ID (each extra finger slightl
 DEFAULT_FINGER = 'Finger 1'
 
 AAD = b'yoga-fp-templates-v1'
+CRED_AAD = b'yoga-fp-cred-v1'
 KC_SERVICE = 'yoga-fp-template-key'
 SYSTEM_KEYCHAIN = '/Library/Keychains/System.keychain'
+ODCHECK_PATHS = (
+    '/usr/local/libexec/yoga-fp/yogafp-odcheck',
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'authplugin', 'yogafp-odcheck'),
+)
 
 
 class FPError(Exception):
@@ -172,6 +177,69 @@ class Store:
     def delete(self, uid):
         if os.path.exists(self.path(uid)):
             os.remove(self.path(uid))
+
+
+class CredStore:
+    """Opt-in per-user AES-256-GCM encrypted macOS login password for seamless unlock."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def path(self, uid):
+        return os.path.join(self.store.root, 'creds', '%d.enc' % int(uid))
+
+    def has(self, uid):
+        return os.path.exists(self.path(uid))
+
+    def save(self, uid, password):
+        if not isinstance(password, str) or not password:
+            raise FPError('password must not be empty')
+        k = self.store.key(create=True)
+        nonce = secrets.token_bytes(12)
+        aad = CRED_AAD + b':%d' % int(uid)
+        blob = nonce + AESGCM(k).encrypt(nonce, password.encode('utf-8'), aad)
+        p = self.path(uid)
+        d = os.path.dirname(p)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(self.store.root, 0o700)
+        os.chmod(d, 0o700)
+        tmp = p + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(blob)
+        os.replace(tmp, p)
+
+    def load(self, uid):
+        p = self.path(uid)
+        if not os.path.exists(p):
+            raise FPError('no unlock credential stored for uid %d' % uid)
+        blob = open(p, 'rb').read()
+        try:
+            data = AESGCM(self.store.key()).decrypt(blob[:12], blob[12:], CRED_AAD + b':%d' % int(uid))
+        except Exception:
+            raise FPError('unlock credential failed authentication (tampered or wrong key)')
+        return data.decode('utf-8')
+
+    def delete(self, uid):
+        if os.path.exists(self.path(uid)):
+            os.remove(self.path(uid))
+
+
+def verify_od_password(uid, password, helper_path=None):
+    """Verify `password` against OpenDirectory for `uid` without passing secrets in argv."""
+    if not isinstance(password, str) or not password:
+        return False
+    try:
+        user = pwd.getpwuid(int(uid)).pw_name
+    except KeyError:
+        return False
+    candidates = [helper_path] if helper_path else list(ODCHECK_PATHS)
+    helper = next((p for p in candidates if p and os.path.isfile(p) and os.access(p, os.X_OK)), None)
+    if not helper:
+        raise FPError('OpenDirectory verification helper missing')
+    payload = (user + '\0' + password).encode('utf-8')
+    r = subprocess.run([helper], input=payload, capture_output=True)
+    return r.returncode == 0
 
 
 # ---------------------------------------------------------------- features + matching
