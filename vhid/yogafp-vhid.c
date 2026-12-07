@@ -5,12 +5,14 @@
  *   yogafp-vhid --check [--socket PATH]
  *   yogafp-vhid --type [--enter] [--clear-first] [--dry-run] [--caps=0|1] [--socket PATH]
  *   yogafp-vhid --is-locked
+ *   yogafp-vhid --is-secure-input
  *
  * Secrets are read ONLY from stdin (never argv) and wiped with memset_s before exit.
  */
 #define _DARWIN_C_SOURCE
 #define __STDC_WANT_LIB_EXT1__ 1
 #include <ApplicationServices/ApplicationServices.h>
+#include <Carbon/Carbon.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <errno.h>
@@ -329,8 +331,12 @@ static int cmd_is_locked(void) {
     return res;
 }
 
+static int cmd_is_secure_input(void) {
+    return IsSecureEventInputEnabled() ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
-    int mode_check = 0, mode_type = 0, mode_locked = 0;
+    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0;
     int enter = 0, clear_first = 0, dry_run = 0;
     int caps_override = -1;
     const char *sock_path = DEFAULT_VHID_SOCK;
@@ -340,6 +346,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--check") == 0) mode_check = 1;
         else if (strcmp(argv[i], "--type") == 0) mode_type = 1;
         else if (strcmp(argv[i], "--is-locked") == 0) mode_locked = 1;
+        else if (strcmp(argv[i], "--is-secure-input") == 0) mode_secure = 1;
         else if (strcmp(argv[i], "--enter") == 0) enter = 1;
         else if (strcmp(argv[i], "--clear-first") == 0) clear_first = 1;
         else if (strcmp(argv[i], "--dry-run") == 0) dry_run = 1;
@@ -355,6 +362,7 @@ int main(int argc, char **argv) {
     }
 
     if (mode_locked) return cmd_is_locked();
+    if (mode_secure) return cmd_is_secure_input();
 
     if (mode_check) {
         vhid_state_t st = {0};

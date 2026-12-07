@@ -21,10 +21,13 @@ VAULT_SERVICE = 'com.yogafp.vault'
 
 
 def _valid_label(label):
-    return bool(label) and 1 <= len(label) <= 64 and label.isprintable() and '\n' not in label and '\r' not in label
+    return (bool(label) and 1 <= len(label) <= 64 and label.isprintable()
+            and not any(c in label for c in '\n\r\0"\\'))
 
 
 def _kc_set(label, secret):
+    if not _valid_label(label) or any(c in secret for c in '\n\r\0'):
+        sys.exit('invalid characters for Keychain entry')
     # Pass secret via security -i stdin so it never appears in process argv.
     safe_label = label.replace('\\', '\\\\').replace('"', '\\"')
     safe_secret = secret.replace('\\', '\\\\').replace('"', '\\"')

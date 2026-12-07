@@ -74,6 +74,7 @@ struct HistoryItem: Identifiable, Equatable {
         case "saved": return "Unlock credential saved"
         case "cleared": return "Unlock credential cleared"
         case "skipped_unlocked": return "Skipped (already unlocked)"
+        case "skipped_unsecure": return "Skipped (not a secure field)"
         case "enrolled": return finger.map { "Enrolled \($0)" } ?? "Enrolled"
         case "added": return finger.map { "Added \($0)" } ?? "Added finger"
         case "improved": return finger.map { "Improved \($0)" } ?? "Added touches"

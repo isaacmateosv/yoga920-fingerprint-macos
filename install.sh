@@ -55,6 +55,10 @@ VHID_VERSION=8.9.0
 VHID_PKG_URL="https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases/download/v${VHID_VERSION}/Karabiner-DriverKit-VirtualHIDDevice-${VHID_VERSION}.pkg"
 VHID_PKG_SHA256=bf2416f20094346fc5400a9b82a595ca857aa51d683ceed386f1c91b47663df8
 VHID_MGR=/Applications/.Karabiner-VirtualHIDDevice-Manager.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Manager
+VHID_DAEMON="/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"
+VHID_LABEL=com.yogafp.vhid-daemon
+VHID_PLIST=/Library/LaunchDaemons/$VHID_LABEL.plist
+VHID_SOCK="/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -203,8 +207,9 @@ cmd_install() {
     cp "$build/yogafp-vhid" "$PREFIX.new/yogafp-vhid"
     rm -rf "$build"
   fi
-  # admin helper for later enable/disable steps (used by the menu bar app's setup assistant)
+  # admin helper & VirtualHID LaunchDaemon plist
   cp "$0" "$PREFIX.new/yogafp-admin.sh"; chmod 755 "$PREFIX.new/yogafp-admin.sh"
+  [[ -f "$HERE/launchd/com.yogafp.vhid-daemon.plist" ]] && cp "$HERE/launchd/com.yogafp.vhid-daemon.plist" "$PREFIX.new/com.yogafp.vhid-daemon.plist"
   chown -R root:wheel "$PREFIX.new"; chmod -R go-w "$PREFIX.new"
   rm -rf "$PREFIX"; mv "$PREFIX.new" "$PREFIX"
 
@@ -350,8 +355,9 @@ cmd_uninstall() {
   cleanup_legacy_screensaver_pam         # remove any legacy screensaver PAM entry cleanly
   cmd_disable_admin                      # and never leave admin dialogs pointing at a missing plugin
   launchctl bootout system/$LABEL 2>/dev/null || true
+  launchctl bootout system/$VHID_LABEL 2>/dev/null || true
   pkill -x YogaFP 2>/dev/null || true
-  rm -f "$PLIST" "$BIN" "$ASKPASS_BIN" "$PAMMOD" "$CHECK_SVC" "$SOCK"; rm -rf "$APP" "$AUTHPLUGIN"
+  rm -f "$PLIST" "$VHID_PLIST" "$BIN" "$ASKPASS_BIN" "$PAMMOD" "$CHECK_SVC" "$SOCK"; rm -rf "$APP" "$AUTHPLUGIN"
   rm -rf "$PREFIX" /usr/local/share/yoga-fp-installer
   pkgutil --forget com.yogafp.pkg >/dev/null 2>&1 || true     # package receipt, if installed from the .pkg
   if [[ "${1:-}" == --purge ]]; then
@@ -597,7 +603,7 @@ cmd_disable_admin() {
 cmd_enable_vhid() {
   need_root
   local pkg="${VHID_PKG:-}" tmp=""
-  if [[ ! -x "$VHID_MGR" || ! -S "/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock" ]]; then
+  if [[ ! -x "$VHID_MGR" || ! -x "$VHID_DAEMON" ]]; then
     if [[ -z "$pkg" ]]; then
       tmp="$(mktemp -d)"
       pkg="$tmp/Karabiner-DriverKit-VirtualHIDDevice-${VHID_VERSION}.pkg"
@@ -615,12 +621,29 @@ cmd_enable_vhid() {
     say "Karabiner-DriverKit-VirtualHIDDevice is already installed"
   fi
 
+  local vplist_src=""
+  if [[ -f "$HERE/launchd/com.yogafp.vhid-daemon.plist" ]]; then
+    vplist_src="$HERE/launchd/com.yogafp.vhid-daemon.plist"
+  elif [[ -f "$PREFIX/com.yogafp.vhid-daemon.plist" ]]; then
+    vplist_src="$PREFIX/com.yogafp.vhid-daemon.plist"
+  fi
+  if [[ -n "$vplist_src" && -x "$VHID_DAEMON" ]]; then
+    say "Starting VirtualHIDDevice Daemon ($VHID_LABEL)..."
+    launchctl bootout system/$VHID_LABEL 2>/dev/null || true
+    cp "$vplist_src" "$VHID_PLIST"
+    chown root:wheel "$VHID_PLIST"; chmod 644 "$VHID_PLIST"
+    launchctl bootstrap system "$VHID_PLIST"
+  fi
+
   if [[ -x "$VHID_MGR" ]]; then
     say "Activating VirtualHIDDevice Driver Extension..."
     "$VHID_MGR" activate || true
   fi
-  sleep 1
-  if "$PREFIX/yogafp-vhid" --check >/dev/null 2>&1; then
+  for _ in $(seq 1 16); do
+    [[ -S "$VHID_SOCK" ]] && break
+    sleep 0.25
+  done
+  if [[ -x "$PREFIX/yogafp-vhid" ]] && "$PREFIX/yogafp-vhid" --check >/dev/null 2>&1; then
     say "Virtual HID keyboard is active and ready!"
   else
     warn "Virtual HID keyboard is installed, waiting for Driver Extension approval."

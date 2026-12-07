@@ -16,7 +16,7 @@ Authorization (caller identity comes from the kernel via LOCAL_PEERCRED, never f
                               (cancel only ever denies; it can never approve)
 Failed verifies are rate limited per uid.
 """
-import os, re, sys, json, time, select, socket, struct, threading, logging, signal
+import os, re, sys, json, time, ctypes, select, socket, struct, threading, logging, signal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))                                  # yogafp package
@@ -29,9 +29,14 @@ DATA = os.environ.get('YOGAFP_DATA', '/Library/Application Support/yoga-fp')
 
 GRANT_SECONDS = 300
 FAIL_WINDOW, FAIL_MAX, LOCKOUT = 120, 5, 60
+CRED_FAIL_WINDOW, CRED_FAIL_MAX, CRED_LOCKOUT = 300, 5, 60
 PASSWORD_MAX_AGE = 48 * 3600     # like Touch ID: fingerprint needs a password within the last 48 h
 HISTORY_MAX = 25
 TEMPLATE_CACHE_TTL = 300         # root-RAM template cache (cleared on mutation, lockout, or 5 min idle)
+MAX_CONCURRENT_CONNS = 32
+MAX_WATCHERS_PER_UID = 8
+FINGER_NAME_RE = re.compile(r'^[A-Za-z0-9 _.-]{1,32}$')
+TRUSTED_UNLOCK_BINS = ('/Applications/YogaFP.app/Contents/MacOS/YogaFP',)
 
 log = logging.getLogger('yogafpd')
 
@@ -51,19 +56,52 @@ def peer_pid(conn):
         return -1
 
 
+_libsystem = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+_libsystem.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+_libsystem.proc_pidpath.restype = ctypes.c_int
+
+
+def peer_exe_path(pid):
+    if pid <= 0:
+        return None
+    buf = ctypes.create_string_buffer(4096)
+    n = _libsystem.proc_pidpath(int(pid), buf, len(buf))
+    if n <= 0:
+        return None
+    return os.path.realpath(buf.value.decode('utf-8', 'replace'))
+
+
+def is_trusted_unlock_caller(caller, pid):
+    if caller == 0:
+        return True
+    exe = peer_exe_path(pid)
+    if not exe or exe not in TRUSTED_UNLOCK_BINS:
+        return False
+    try:
+        st = os.stat(exe)
+        return st.st_uid == 0 and (st.st_mode & 0o022) == 0
+    except OSError:
+        return False
+
+
 class Daemon:
-    def __init__(self, store=None, sensor=None, async_adapt=False, password_verifier=None, creds=None, vhid=None):
+    def __init__(self, store=None, sensor=None, async_adapt=False, password_verifier=None, creds=None, vhid=None,
+                 caller_verifier=None):
         self.store = store or core.Store(DATA)
         self.creds = creds or core.CredStore(self.store)
         self.password_verifier = password_verifier or core.verify_od_password
         self.vhid = vhid or vhid_mod.VirtualHID()
+        self.caller_verifier = caller_verifier or is_trusted_unlock_caller
         self.sensor = sensor
         self.async_adapt = async_adapt
         self.lock = threading.Lock()
         self._adapt_lock = threading.Lock()
+        self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
         self.grants = {}           # uid -> expiry
         self.fails = {}            # uid -> [timestamps]
         self.locked_until = {}
+        self.cred_fails = {}       # uid -> [timestamps]
+        self.cred_locked_until = {}
         self.watchers = {}         # id -> (uid, emit)
         self.wlock = threading.Lock()
         self.auth = None           # running PAM verify: {'id', 'uid', 'service', 'cancel': Event}
@@ -349,7 +387,7 @@ class Daemon:
         return False, 'nomatch', None
 
     # ------------------------------------------------------------ request handling
-    def handle(self, req, caller, emit, cancelled):
+    def handle(self, req, caller, emit, cancelled, pid=-1):
         op = req.get('op')
         is_root = caller == 0
         uid = int(req.get('uid', caller)) if is_root else caller
@@ -388,6 +426,8 @@ class Daemon:
         if op == 'watch':
             wid = object()
             with self.wlock:
+                if sum(1 for (u, _) in self.watchers.values() if u == uid) >= MAX_WATCHERS_PER_UID:
+                    raise core.FPError('too many active watchers')
                 self.watchers[wid] = (uid, emit)
             try:
                 emit({'event': 'watching'})
@@ -459,11 +499,22 @@ class Daemon:
             return res
 
         if op == 'set_cred':
+            now = self.now()
+            if now < self.cred_locked_until.get(uid, 0):
+                raise core.FPError('too many wrong password attempts; try again in a minute')
             pw = req.get('password')
-            if not isinstance(pw, str) or not pw:
-                raise core.FPError('password required')
+            if not isinstance(pw, str) or not pw or len(pw) > 256:
+                raise core.FPError('password must be 1-256 characters')
             if not self.password_verifier(uid, pw):
+                fails = [t for t in self.cred_fails.get(uid, []) if now - t < CRED_FAIL_WINDOW] + [now]
+                self.cred_fails[uid] = fails
+                if len(fails) >= CRED_FAIL_MAX:
+                    self.cred_locked_until[uid] = now + CRED_LOCKOUT
+                    self.cred_fails[uid] = []
+                    log.warning('set_cred locked out for %ds uid=%d', CRED_LOCKOUT, uid)
                 raise core.FPError('incorrect account password')
+            self.cred_fails.pop(uid, None)
+            self.cred_locked_until.pop(uid, None)
             self.creds.save(uid, pw)
             self.note_password(uid)
             self.record_history(uid, 'vault', 'saved')
@@ -491,13 +542,13 @@ class Daemon:
         finger = req.get('finger')
         if finger is not None:
             finger = str(finger).strip()
-            if not (1 <= len(finger) <= 32) or not finger.isprintable():
-                raise core.FPError('finger name must be 1-32 printable characters')
+            if not FINGER_NAME_RE.fullmatch(finger):
+                raise core.FPError('finger name must be 1-32 alphanumeric/space/._- characters')
         new_name = req.get('new_name')
         if new_name is not None:
             new_name = str(new_name).strip()
-            if not (1 <= len(new_name) <= 32) or not new_name.isprintable():
-                raise core.FPError('new finger name must be 1-32 printable characters')
+            if not FINGER_NAME_RE.fullmatch(new_name):
+                raise core.FPError('new finger name must be 1-32 alphanumeric/space/._- characters')
         if op == 'add_finger':
             have, _ = self.finger_summary(uid)
             if not finger:
@@ -518,6 +569,10 @@ class Daemon:
                 raise core.FPError('give the finger a new name')
             if new_name != finger and new_name in have:
                 raise core.FPError('a finger named %r is already enrolled' % new_name)
+
+        if op == 'unlock_type' and not self.caller_verifier(caller, pid):
+            log.warning('unlock_type rejected for untrusted caller uid=%d pid=%d', caller, pid)
+            raise core.FPError('unauthorized caller for unlock_type')
 
         # Privileged sudo/admin verify (and unlock_type) preempts a casual UI sensor test instead of failing with 'busy'.
         is_privileged_verify = (op == 'verify' and bool(req.get('service') or req.get('nonce'))) or op == 'unlock_type'
@@ -546,7 +601,8 @@ class Daemon:
                 return {'sensor_ready': True}
 
             if op == 'verify':
-                tries, tmo = int(req.get('tries', 3)), float(req.get('timeout', 10))
+                tries = max(1, min(5, int(req.get('tries', 3))))
+                tmo = max(1.0, min(30.0, float(req.get('timeout', 10))))
                 service = str(req.get('service', ''))[:32] if is_root else ''
                 nonce = str(req.get('nonce', ''))
                 if nonce and not re.fullmatch(r'[0-9a-f]{32,64}', nonce):
@@ -604,13 +660,16 @@ class Daemon:
                 service = str(req.get('service', 'passwords'))[:32]
                 if service not in ('passwords', 'coreauth', 'touchfill', 'lockscreen'):
                     raise core.FPError('invalid unlock_type service')
-                tries, tmo = int(req.get('tries', 3)), float(req.get('timeout', 15))
+                tries = max(1, min(5, int(req.get('tries', 3))))
+                tmo = max(1.0, min(30.0, float(req.get('timeout', 15))))
                 instant = bool(req.get('instant', False)) and (service == 'lockscreen')
                 press_enter = bool(req.get('press_enter', True))
                 clear_first = bool(req.get('clear_first', False))
                 secret_override = req.get('secret_override')
-                if secret_override is not None and (not isinstance(secret_override, str) or not secret_override):
+                if secret_override is not None and (not isinstance(secret_override, str) or not secret_override or len(secret_override) > 1024):
                     raise core.FPError('invalid secret_override')
+                if service == 'touchfill' and secret_override is None:
+                    raise core.FPError('touchfill requires secret_override')
                 if secret_override is None and not self.creds.has(uid):
                     raise core.FPError('no unlock credential saved')
                 if not self.vhid.is_ready():
@@ -619,9 +678,14 @@ class Daemon:
                 if not ok:
                     self.record_history(uid, service, why)
                     return {'match': False, 'typed': False, 'reason': why}
-                if service == 'lockscreen' and self.vhid.is_screen_locked() is False:
+                # Fail-CLOSED context guards immediately before releasing Virtual HID keystrokes.
+                if service == 'lockscreen' and self.vhid.is_screen_locked(uid) is not True:
                     self.record_history(uid, service, 'skipped_unlocked', matched)
-                    return {'match': True, 'typed': False, 'reason': 'already_unlocked',
+                    return {'match': True, 'typed': False, 'reason': 'not_locked',
+                            **({'finger': matched} if matched else {})}
+                if service in ('passwords', 'coreauth') and self.vhid.is_secure_input(uid) is not True:
+                    self.record_history(uid, service, 'skipped_unsecure', matched)
+                    return {'match': True, 'typed': False, 'reason': 'not_secure_input',
                             **({'finger': matched} if matched else {})}
                 secret = secret_override if secret_override is not None else self.creds.load(uid)
                 self.vhid.type_secret(secret, press_enter=press_enter, clear_first=clear_first)
@@ -634,7 +698,7 @@ class Daemon:
                 emit({'event': 'status', 'msg': 'assembled template: %s' % core.mosaic_stats(self.mosaic(uid, samples))})
                 cap.take_blank()
                 scores = []
-                for i in range(int(req.get('tries', 10))):
+                for i in range(max(1, min(30, int(req.get('tries', 10))))):
                     emit({'event': 'place', 'msg': 'Touch the sensor', 'try': i + 1})
                     ft = cap.probe(20)
                     if ft is None:
@@ -700,7 +764,7 @@ class Daemon:
                 if target not in labels:
                     raise core.FPError('no finger named %r' % target)
                 regions = [('extra', req.get('label', 'Touch the area that is often not recognized'),
-                            int(req.get('count', 5)))]
+                            max(1, min(30, int(req.get('count', 5)))))]
                 new = cap.enroll([], regions)
                 self.store.save(uid, samples + new, labels=labels + [target] * len(new),
                                 guided=guided + [True] * len(new))
@@ -731,6 +795,16 @@ class Daemon:
             self.lock.release()
 
     def serve_conn(self, conn):
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                conn.sendall(b'{"done": true, "ok": false, "error": "server busy"}\n')
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
         caller = peer_uid(conn)
         pid = peer_pid(conn)
         closed = {'v': False}
@@ -775,7 +849,7 @@ class Daemon:
                 conn.settimeout(2.0)   # a stalled watcher must never block broadcast/verify
             quiet = req.get('op') in ('status', 'watch', 'cancel_auth')
             (log.debug if quiet else log.info)('request op=%s caller_uid=%d pid=%d', req.get('op'), caller, pid)
-            res = self.handle(req, caller, emit, cancelled)
+            res = self.handle(req, caller, emit, cancelled, pid=pid)
             emit({'done': True, 'ok': True, **(res or {})})
             (log.debug if quiet else log.info)('done op=%s ok', req.get('op'))
         except core.FPError as e:
@@ -793,6 +867,7 @@ class Daemon:
                 conn.close()
             except OSError:
                 pass
+            self._conn_sem.release()
 
 
 def main():

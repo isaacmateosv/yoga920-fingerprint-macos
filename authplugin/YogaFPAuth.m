@@ -178,6 +178,7 @@ static NSDictionary *daemon_call_once(NSDictionary *req, int timeout_s) {   // o
     NSDictionary *res = nil; char line[4096];
     while (fgets(line, sizeof line, f)) {
         NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
+        memset_s(line, sizeof line, 0, sizeof line);
         if ([o[@"done"] boolValue]) { res = o; break; }
     }
     fclose(f);

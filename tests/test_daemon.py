@@ -78,10 +78,11 @@ def check(name, cond):
 
 
 class MockVirtualHID:
-    def __init__(self, ready=True, installed=True, locked=True):
+    def __init__(self, ready=True, installed=True, locked=True, secure_input=True):
         self.ready = ready
         self.installed = installed
         self.locked = locked
+        self.secure_input = secure_input
         self.typed = []
 
     def status(self, force=False):
@@ -98,17 +99,21 @@ class MockVirtualHID:
         self.typed.append((secret, press_enter, clear_first))
         return True
 
-    def is_screen_locked(self):
+    def is_screen_locked(self, uid=None):
         return self.locked
+
+    def is_secure_input(self, uid=None):
+        return self.secure_input
 
 
 def run():
     tmp = tempfile.mkdtemp(prefix='yogafp-test-')
     store = core.Store(tmp, system_keychain=False, key_bytes=os.urandom(32))
     fs = FakeSensor()
-    mock_vhid = MockVirtualHID(ready=True, installed=True, locked=True)
+    mock_vhid = MockVirtualHID(ready=True, installed=True, locked=True, secure_input=True)
     d = daemon.Daemon(store=store, sensor=fs, vhid=mock_vhid,
-                      password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery')
+                      password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery',
+                      caller_verifier=lambda c, p: True)
     d.login_time = lambda uid: time.time()          # pretend the user just logged in with their password
     core.REGIONS[:] = SMALL_REGIONS
     me = os.getuid()
@@ -343,6 +348,8 @@ def run():
         evs_caps = json.loads(dr_caps.stdout.decode('utf-8')) if dr_caps.returncode == 0 else []
         check('yogafp-vhid compensates Caps Lock for letters only',
               dr_caps.returncode == 0 and evs_caps == [[2, 4], [0, 4], [0, 30], [2, 30]])
+        sec_r = _sp.run([vhid_bin, '--is-secure-input'], capture_output=True)
+        check('yogafp-vhid --is-secure-input exits cleanly (0 or 1)', sec_r.returncode in (0, 1))
 
     # unlock_type policy & VirtualHID dispatch
     mock_vhid.typed.clear()
@@ -367,29 +374,65 @@ def run():
     check('unlock_type supports Touch Fill secret_override',
           r['ok'] and r['match'] and r['typed'] and mock_vhid.typed[-1] == ('vpn-secret!', False, False))
 
-    # Lock Screen instant resting-finger capture + root screen-locked safety guard
-    ref_ls = os.path.join(tmp, 'ls-ref.npy')
-    np.save(ref_ls, fs.base.astype(np.float32))
-    orig_ref_path = d.store.root
-    # Resting finger at start of lockscreen verify (blank-ref already exists, instant=True)
+    # Lock Screen instant resting-finger capture + fail-CLOSED guards + caller verification + rate limits
     fs_ls = FakeSensor()
     fs_ls.touch(A, 5, -2, 1); fs_ls.gap = 0; fs_ls.grab(); fs_ls.frames_left = 200
     d_ls = daemon.Daemon(store=store, sensor=fs_ls, vhid=mock_vhid,
-                         password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery')
+                         password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery',
+                         caller_verifier=lambda c, p: True)
     d_ls.login_time = lambda uid: time.time()
-    # Save blank-ref inside tmp so Capture uses it
     np.save(os.path.join(tmp, 'blank-ref.npy'), fs_ls.base.astype(np.float32))
     mock_vhid.typed.clear()
     mock_vhid.locked = False
     r_unlocked = d_ls.handle({'op': 'unlock_type', 'service': 'lockscreen', 'instant': True, 'clear_first': True}, me, emit, never)
     check('lockscreen safety guard aborts typing if already unlocked',
-          r_unlocked['match'] and not r_unlocked['typed'] and r_unlocked['reason'] == 'already_unlocked' and len(mock_vhid.typed) == 0)
+          r_unlocked['match'] and not r_unlocked['typed'] and r_unlocked['reason'] == 'not_locked' and len(mock_vhid.typed) == 0)
+    mock_vhid.locked = None
+    fs_ls.queue.clear(); fs_ls.frames_left = 0
+    fs_ls.touch(A, 5, -2, 1); fs_ls.gap = 0; fs_ls.grab(); fs_ls.frames_left = 200
+    r_unknown = d_ls.handle({'op': 'unlock_type', 'service': 'lockscreen', 'instant': True}, me, emit, never)
+    check('lockscreen safety guard fails CLOSED if lock state is None',
+          r_unknown['match'] and not r_unknown['typed'] and r_unknown['reason'] == 'not_locked' and len(mock_vhid.typed) == 0)
     mock_vhid.locked = True
     fs_ls.queue.clear(); fs_ls.frames_left = 0
     fs_ls.touch(A, 5, -2, 1); fs_ls.gap = 0; fs_ls.grab(); fs_ls.frames_left = 200
     r_locked = d_ls.handle({'op': 'unlock_type', 'service': 'lockscreen', 'instant': True, 'clear_first': True}, me, emit, never)
     check('lockscreen instant capture unlocks resting finger when locked',
           r_locked['match'] and r_locked['typed'] and mock_vhid.typed[-1] == ('correct-horse-battery', True, True))
+
+    # Passwords fail-CLOSED Secure Input guard + touchfill root-cred isolation + caller verification
+    mock_vhid.typed.clear()
+    mock_vhid.secure_input = False
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0; fs.touch(A, 6, -2, 2)
+    r_unsec = call({'op': 'unlock_type', 'service': 'passwords'}, me)
+    check('passwords fails CLOSED when Secure Input is inactive',
+          r_unsec['ok'] and r_unsec['match'] and not r_unsec['typed'] and r_unsec['reason'] == 'not_secure_input' and len(mock_vhid.typed) == 0)
+    mock_vhid.secure_input = None
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0; fs.touch(A, 6, -2, 2)
+    r_unsec_none = call({'op': 'unlock_type', 'service': 'passwords'}, me)
+    check('passwords fails CLOSED when Secure Input state is None',
+          r_unsec_none['ok'] and r_unsec_none['match'] and not r_unsec_none['typed'] and len(mock_vhid.typed) == 0)
+    mock_vhid.secure_input = True
+    r_tf_no_ov = call({'op': 'unlock_type', 'service': 'touchfill'}, me)
+    check('touchfill without secret_override cannot release root cred',
+          not r_tf_no_ov['ok'] and 'secret_override' in r_tf_no_ov['error'])
+    d.caller_verifier = lambda c, p: False
+    r_unauth = call({'op': 'unlock_type', 'service': 'passwords'}, me)
+    check('unlock_type rejects untrusted caller process',
+          not r_unauth['ok'] and 'unauthorized caller' in r_unauth['error'])
+    d.caller_verifier = lambda c, p: True
+
+    # set_cred rate limiting & strict finger name validation
+    d.cred_fails.clear(); d.cred_locked_until.clear()
+    for _ in range(5):
+        call({'op': 'set_cred', 'password': 'wrong'}, me)
+    r_cred_lock = call({'op': 'set_cred', 'password': 'correct-horse-battery'}, me)
+    check('set_cred locks out after 5 wrong password attempts',
+          not r_cred_lock['ok'] and 'too many' in r_cred_lock['error'])
+    d.cred_fails.clear(); d.cred_locked_until.clear()
+    r_bad_finger = call({'op': 'add_finger', 'finger': 'bad"quote'}, me)
+    check('finger name rejects quotes and JSON control characters', not r_bad_finger['ok'])
+
     call({'op': 'clear_cred'}, me)
     mock_vhid.typed.clear()
     r = call({'op': 'verify', 'nonce': 'not-hex!'}, me)

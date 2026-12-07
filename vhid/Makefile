@@ -4,7 +4,7 @@ CFLAGS = -O2 -std=c11 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_
 all: yogafp-vhid
 
 yogafp-vhid: yogafp-vhid.c
-	$(CC) $(CFLAGS) -o $@ $< -framework ApplicationServices -framework CoreFoundation -framework CoreGraphics
+	$(CC) $(CFLAGS) -o $@ $< -framework ApplicationServices -framework Carbon -framework CoreFoundation -framework CoreGraphics
 	codesign --force -s - $@
 
 clean:

@@ -1,2 +1,2 @@
 """yoga-fp: fingerprint support for the Synaptics 06cb:0081 (Lenovo Yoga 920) on macOS."""
-__version__ = '0.8.0'
+__version__ = '0.8.1'

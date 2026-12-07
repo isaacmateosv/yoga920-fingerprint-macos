@@ -77,12 +77,15 @@ class VirtualHID:
             raise core.FPError(err or 'Virtual HID typing failed')
         return True
 
-    def is_screen_locked(self):
+    def _session_flag(self, flag, uid=None):
         h = self.helper()
         if not h:
             return None
+        cmd = [h, flag]
+        if os.geteuid() == 0 and uid is not None and int(uid) != 0:
+            cmd = ['/bin/launchctl', 'asuser', str(int(uid)), h, flag]
         try:
-            r = self.runner([h, '--is-locked'], capture_output=True, timeout=2.0)
+            r = self.runner(cmd, capture_output=True, timeout=2.0)
             if r.returncode == 0:
                 return True
             if r.returncode == 1:
@@ -90,3 +93,9 @@ class VirtualHID:
             return None
         except Exception:
             return None
+
+    def is_screen_locked(self, uid=None):
+        return self._session_flag('--is-locked', uid=uid)
+
+    def is_secure_input(self, uid=None):
+        return self._session_flag('--is-secure-input', uid=uid)
