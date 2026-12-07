@@ -3,6 +3,7 @@
  *
  * Usage:
  *   yogafp-vhid --check [--socket PATH]
+ *   yogafp-vhid --serve [--socket PATH]
  *   yogafp-vhid --type [--enter] [--clear-first] [--dry-run] [--caps=0|1] [--socket PATH]
  *   yogafp-vhid --is-locked
  *   yogafp-vhid --is-secure-input
@@ -17,6 +18,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +82,14 @@ typedef struct {
     int version_mismatched;
     int keyboard_ready;
 } vhid_state_t;
+
+typedef struct {
+    uint8_t mods;
+    uint16_t key;
+} key_ev_t;
+
+#define MAX_SECRET_LEN 1024
+#define MAX_KEY_SEQ    1040
 
 static void sleep_ms(int ms) {
     struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L };
@@ -237,6 +247,7 @@ static int vhid_connect(const char *sock_path, int verify_root) {
     return fd;
 }
 
+/* Returns: 0 = keyboard_ready, 1 = connected but not ready yet, -1 = socket/IO error */
 static int vhid_init_wait(int fd, uint64_t *seq, vhid_state_t *st, int timeout_ms) {
     vhid_kbd_params_t params = {
         .vendor_id = 0x16c0,
@@ -254,7 +265,7 @@ static int vhid_init_wait(int fd, uint64_t *seq, vhid_state_t *st, int timeout_m
         int rc = pump_once(fd, st, rem);
         if (rc < 0) return -1;
     }
-    return st->keyboard_ready ? 0 : -1;
+    return st->keyboard_ready ? 0 : 1;
 }
 
 static int send_kbd(int fd, uint64_t *seq, uint8_t mods, uint16_t key) {
@@ -335,8 +346,273 @@ static int cmd_is_secure_input(void) {
     return IsSecureEventInputEnabled() ? 0 : 1;
 }
 
+static int encode_secret_to_keys(const char *secret, size_t slen, int clear_first, int enter,
+                                 int caps_override, key_ev_t *seq_keys, size_t *nkeys_out) {
+    if (!secret || slen == 0 || slen > MAX_SECRET_LEN) return -1;
+    int caps_on = (caps_override >= 0) ? caps_override
+                  : ((CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift) != 0);
+    size_t nkeys = 0;
+    if (clear_first) {
+        if (nkeys + 2 > MAX_KEY_SEQ) return -1;
+        seq_keys[nkeys++] = (key_ev_t){ MOD_LEFT_CMD, HID_KEY_A };
+        seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_BACKSPACE };
+    }
+    for (size_t i = 0; i < slen; i++) {
+        uint8_t mods = 0;
+        uint16_t key = 0;
+        if (ascii_to_hid((unsigned char)secret[i], caps_on, &mods, &key) != 0 || nkeys >= MAX_KEY_SEQ) {
+            memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+            return -1;
+        }
+        seq_keys[nkeys++] = (key_ev_t){ mods, key };
+    }
+    if (enter) {
+        if (nkeys >= MAX_KEY_SEQ) {
+            memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+            return -1;
+        }
+        seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_RETURN };
+    }
+    *nkeys_out = nkeys;
+    return 0;
+}
+
+static int emit_key_sequence(int fd, uint64_t *seq, vhid_state_t *st, const key_ev_t *seq_keys, size_t nkeys) {
+    int rc = 0;
+    for (size_t i = 0; i < nkeys; i++) {
+        if (send_kbd(fd, seq, seq_keys[i].mods, seq_keys[i].key) != 0) { rc = -1; break; }
+        sleep_ms(8);
+        if (send_kbd(fd, seq, 0, 0) != 0) { rc = -1; break; }
+        sleep_ms(8);
+    }
+    if (rc == 0) {
+        sleep_ms(20);
+        if (send_proto_req(fd, seq, REQ_KBD_RESET, NULL, 0) != 0) rc = -1;
+        else if (pump_once(fd, st, 20) < 0) rc = -1;
+    }
+    return rc;
+}
+
+static void print_status_json(int connected, const vhid_state_t *st) {
+    printf("{\"connected\": %s, \"driver_activated\": %s, \"driver_connected\": %s, \"version_mismatched\": %s, \"keyboard_ready\": %s}\n",
+           connected ? "true" : "false",
+           st->driver_activated ? "true" : "false",
+           st->driver_connected ? "true" : "false",
+           st->version_mismatched ? "true" : "false",
+           st->keyboard_ready ? "true" : "false");
+    fflush(stdout);
+}
+
+static void vhid_reset_conn(int *fd_io, uint64_t *seq, vhid_state_t *st) {
+    if (*fd_io >= 0) {
+        close(*fd_io);
+        *fd_io = -1;
+    }
+    *seq = 0;
+    memset(st, 0, sizeof(*st));
+}
+
+static int vhid_ensure_ready(int *fd_io, uint64_t *seq, vhid_state_t *st,
+                             const char *sock_path, int verify_root, int timeout_ms) {
+    if (*fd_io >= 0) {
+        int rc;
+        while ((rc = pump_once(*fd_io, st, 0)) > 0) {}
+        if (rc < 0) {
+            vhid_reset_conn(fd_io, seq, st);
+        }
+    }
+    if (*fd_io < 0) {
+        *seq = 0;
+        memset(st, 0, sizeof(*st));
+        *fd_io = vhid_connect(sock_path, verify_root);
+        if (*fd_io < 0) return -1;
+    }
+    if (!st->keyboard_ready && !st->version_mismatched) {
+        int init_rc = vhid_init_wait(*fd_io, seq, st, timeout_ms);
+        if (init_rc < 0) {
+            vhid_reset_conn(fd_io, seq, st);
+            return -1;
+        }
+    }
+    return st->keyboard_ready ? 0 : -1;
+}
+
+typedef struct {
+    uint8_t buf[2048];
+    size_t len;
+} stdin_buf_t;
+
+static ssize_t sbuf_fill(stdin_buf_t *sb) {
+    if (sb->len >= sizeof(sb->buf)) return -1;
+    ssize_t n;
+    do {
+        n = read(STDIN_FILENO, sb->buf + sb->len, sizeof(sb->buf) - sb->len);
+    } while (n < 0 && errno == EINTR);
+    if (n > 0) sb->len += (size_t)n;
+    return n;
+}
+
+static int sbuf_readline(stdin_buf_t *sb, char *out, size_t out_cap) {
+    for (;;) {
+        for (size_t i = 0; i < sb->len; i++) {
+            if (sb->buf[i] == '\n') {
+                if (i >= out_cap) return -1;
+                memcpy(out, sb->buf, i);
+                out[i] = '\0';
+                if (i > 0 && out[i - 1] == '\r') out[i - 1] = '\0';
+                size_t rem = sb->len - (i + 1);
+                if (rem > 0) memmove(sb->buf, sb->buf + i + 1, rem);
+                sb->len = rem;
+                return 1;
+            }
+        }
+        ssize_t n = sbuf_fill(sb);
+        if (n < 0) return -1;
+        if (n == 0) {
+            if (sb->len == 0) return 0;
+            if (sb->len >= out_cap) return -1;
+            memcpy(out, sb->buf, sb->len);
+            out[sb->len] = '\0';
+            sb->len = 0;
+            return 1;
+        }
+    }
+}
+
+static int sbuf_read_exact(stdin_buf_t *sb, char *out, size_t need) {
+    size_t off = 0;
+    while (off < need) {
+        if (sb->len > 0) {
+            size_t take = need - off;
+            if (take > sb->len) take = sb->len;
+            memcpy(out + off, sb->buf, take);
+            off += take;
+            size_t rem = sb->len - take;
+            if (rem > 0) memmove(sb->buf, sb->buf + take, rem);
+            memset_s(sb->buf + rem, sizeof(sb->buf) - rem, 0, sizeof(sb->buf) - rem);
+            sb->len = rem;
+            continue;
+        }
+        ssize_t n = sbuf_fill(sb);
+        if (n <= 0) return -1;
+    }
+    return 0;
+}
+
+static int cmd_serve(const char *sock_path, int verify_root) {
+    signal(SIGPIPE, SIG_IGN);
+    int fd = -1;
+    uint64_t seq = 0;
+    vhid_state_t st = {0};
+    stdin_buf_t sb;
+    memset(&sb, 0, sizeof(sb));
+
+    /* Attach virtual keyboard persistently once at startup if daemon is already online. */
+    (void)vhid_ensure_ready(&fd, &seq, &st, sock_path, verify_root, 1500);
+
+    for (;;) {
+        if (sb.len == 0) {
+            struct pollfd pfds[2];
+            nfds_t nfds = 0;
+            pfds[nfds++] = (struct pollfd){ .fd = STDIN_FILENO, .events = POLLIN, .revents = 0 };
+            if (fd >= 0) {
+                pfds[nfds++] = (struct pollfd){ .fd = fd, .events = POLLIN, .revents = 0 };
+            }
+            int pr = poll(pfds, nfds, -1);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (fd >= 0 && nfds > 1 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+                int rc;
+                while ((rc = pump_once(fd, &st, 0)) > 0) {}
+                if (rc < 0) {
+                    vhid_reset_conn(&fd, &seq, &st);
+                }
+            }
+            if (!(pfds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+                continue;
+            }
+        }
+
+        char line[128];
+        int rl = sbuf_readline(&sb, line, sizeof(line));
+        if (rl <= 0) break;
+
+        if (strcmp(line, "STATUS") == 0) {
+            (void)vhid_ensure_ready(&fd, &seq, &st, sock_path, verify_root, 1500);
+            print_status_json(fd >= 0, &st);
+        } else if (strncmp(line, "TYPE ", 5) == 0) {
+            int enter = 0, clear_first = 0, caps = -1;
+            unsigned int slen_u = 0;
+            char extra = '\0';
+            if (sscanf(line + 5, "%d %d %d %u %c", &enter, &clear_first, &caps, &slen_u, &extra) != 4 ||
+                (enter != 0 && enter != 1) || (clear_first != 0 && clear_first != 1) ||
+                caps < -1 || caps > 1 || slen_u < 1 || slen_u > MAX_SECRET_LEN) {
+                printf("{\"ok\": false, \"error\": \"invalid type request\"}\n");
+                fflush(stdout);
+                break;
+            }
+            size_t slen = (size_t)slen_u;
+            char secret[MAX_SECRET_LEN + 1];
+            if (sbuf_read_exact(&sb, secret, slen) != 0) {
+                memset_s(secret, sizeof(secret), 0, sizeof(secret));
+                break;
+            }
+            secret[slen] = '\0';
+
+            key_ev_t seq_keys[MAX_KEY_SEQ];
+            size_t nkeys = 0;
+            int enc_ok = encode_secret_to_keys(secret, slen, clear_first, enter, caps, seq_keys, &nkeys);
+            memset_s(secret, sizeof(secret), 0, sizeof(secret));
+            if (enc_ok != 0) {
+                memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
+                printf("{\"ok\": false, \"error\": \"unsupported non-ASCII character in secret\"}\n");
+                fflush(stdout);
+                continue;
+            }
+
+            int was_ready = st.keyboard_ready;
+            if (vhid_ensure_ready(&fd, &seq, &st, sock_path, verify_root, 2500) != 0) {
+                memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
+                printf("{\"ok\": false, \"error\": \"%s\"}\n",
+                       fd < 0 ? "VirtualHID daemon not reachable" : "VirtualHID keyboard not ready");
+                fflush(stdout);
+                continue;
+            }
+            if (!was_ready) {
+                /* Brief settle only on fresh virtual USB keyboard attach. */
+                sleep_ms(120);
+            }
+            int rc = emit_key_sequence(fd, &seq, &st, seq_keys, nkeys);
+            memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
+            if (rc != 0) {
+                vhid_reset_conn(&fd, &seq, &st);
+                printf("{\"ok\": false, \"error\": \"VirtualHID write failed\"}\n");
+                fflush(stdout);
+                continue;
+            }
+            printf("{\"ok\": true}\n");
+            fflush(stdout);
+        } else if (strcmp(line, "QUIT") == 0) {
+            break;
+        } else {
+            printf("{\"ok\": false, \"error\": \"unknown command\"}\n");
+            fflush(stdout);
+        }
+    }
+
+    memset_s(&sb, sizeof(sb), 0, sizeof(sb));
+    if (fd >= 0) {
+        (void)send_proto_req(fd, &seq, REQ_KBD_RESET, NULL, 0);
+        (void)pump_once(fd, &st, 20);
+        close(fd);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0;
+    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0, mode_serve = 0;
     int enter = 0, clear_first = 0, dry_run = 0;
     int caps_override = -1;
     const char *sock_path = DEFAULT_VHID_SOCK;
@@ -344,6 +620,7 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--check") == 0) mode_check = 1;
+        else if (strcmp(argv[i], "--serve") == 0) mode_serve = 1;
         else if (strcmp(argv[i], "--type") == 0) mode_type = 1;
         else if (strcmp(argv[i], "--is-locked") == 0) mode_locked = 1;
         else if (strcmp(argv[i], "--is-secure-input") == 0) mode_secure = 1;
@@ -363,31 +640,28 @@ int main(int argc, char **argv) {
 
     if (mode_locked) return cmd_is_locked();
     if (mode_secure) return cmd_is_secure_input();
+    if (mode_serve) return cmd_serve(sock_path, verify_root);
 
     if (mode_check) {
         vhid_state_t st = {0};
         int fd = vhid_connect(sock_path, verify_root);
         if (fd < 0) {
-            printf("{\"connected\": false, \"driver_activated\": false, \"driver_connected\": false, \"version_mismatched\": false, \"keyboard_ready\": false}\n");
+            print_status_json(0, &st);
             return 1;
         }
         uint64_t seq = 0;
-        int ok = (vhid_init_wait(fd, &seq, &st, 2000) == 0);
+        int init_rc = vhid_init_wait(fd, &seq, &st, 2000);
         close(fd);
-        printf("{\"connected\": true, \"driver_activated\": %s, \"driver_connected\": %s, \"version_mismatched\": %s, \"keyboard_ready\": %s}\n",
-               st.driver_activated ? "true" : "false",
-               st.driver_connected ? "true" : "false",
-               st.version_mismatched ? "true" : "false",
-               st.keyboard_ready ? "true" : "false");
-        return ok ? 0 : 1;
+        print_status_json(init_rc >= 0, &st);
+        return init_rc == 0 ? 0 : 1;
     }
 
     if (!mode_type) {
-        fprintf(stderr, "usage: yogafp-vhid --check | --type [--enter] [--clear-first] | --is-locked\n");
+        fprintf(stderr, "usage: yogafp-vhid --check | --serve | --type [--enter] [--clear-first] | --is-locked\n");
         return 2;
     }
 
-    char secret[1025];
+    char secret[MAX_SECRET_LEN + 1];
     size_t slen = 0;
     while (slen < sizeof(secret) - 1) {
         ssize_t n = read(STDIN_FILENO, secret + slen, (sizeof(secret) - 1) - slen);
@@ -404,32 +678,15 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    int caps_on = (caps_override >= 0) ? caps_override
-                  : ((CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift) != 0);
-
-    typedef struct { uint8_t mods; uint16_t key; } key_ev_t;
-    key_ev_t seq_keys[1040];
+    key_ev_t seq_keys[MAX_KEY_SEQ];
     size_t nkeys = 0;
-
-    if (clear_first) {
-        seq_keys[nkeys++] = (key_ev_t){ MOD_LEFT_CMD, HID_KEY_A };
-        seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_BACKSPACE };
-    }
-    for (size_t i = 0; i < slen; i++) {
-        uint8_t mods = 0;
-        uint16_t key = 0;
-        if (ascii_to_hid((unsigned char)secret[i], caps_on, &mods, &key) != 0) {
-            memset_s(secret, sizeof(secret), 0, sizeof(secret));
-            memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
-            fprintf(stderr, "unsupported non-ASCII character in secret\n");
-            return 2;
-        }
-        seq_keys[nkeys++] = (key_ev_t){ mods, key };
-    }
-    if (enter) {
-        seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_RETURN };
-    }
+    int enc_rc = encode_secret_to_keys(secret, slen, clear_first, enter, caps_override, seq_keys, &nkeys);
     memset_s(secret, sizeof(secret), 0, sizeof(secret));
+    if (enc_rc != 0) {
+        memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
+        fprintf(stderr, "unsupported non-ASCII character in secret\n");
+        return 2;
+    }
 
     if (dry_run) {
         printf("[");
@@ -457,17 +714,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    sleep_ms(25);
-    int rc = 0;
-    for (size_t i = 0; i < nkeys; i++) {
-        if (send_kbd(fd, &seq, seq_keys[i].mods, seq_keys[i].key) != 0) { rc = 1; break; }
-        sleep_ms(8);
-        if (send_kbd(fd, &seq, 0, 0) != 0) { rc = 1; break; }
-        sleep_ms(8);
-    }
-    sleep_ms(20);
-    (void)send_proto_req(fd, &seq, REQ_KBD_RESET, NULL, 0);
-    (void)pump_once(fd, &st, 50);
+    sleep_ms(150);
+    int rc = (emit_key_sequence(fd, &seq, &st, seq_keys, nkeys) == 0) ? 0 : 1;
     close(fd);
     memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
     return rc;

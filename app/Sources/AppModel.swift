@@ -655,7 +655,8 @@ final class AppModel: ObservableObject {
         echo
         sudo /usr/local/libexec/yoga-fp/yogafp-admin.sh \(action)
         echo
-        echo "You can close this window and return to YogaFP."
+        echo "Done. Return to YogaFP to check status."
+        read -r -p "Press Return to close this window... " _
         rm -f "$0"
 
         """
@@ -782,7 +783,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.1" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.2" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }

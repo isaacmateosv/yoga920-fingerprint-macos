@@ -350,6 +350,54 @@ def run():
               dr_caps.returncode == 0 and evs_caps == [[2, 4], [0, 4], [0, 30], [2, 30]])
         sec_r = _sp.run([vhid_bin, '--is-secure-input'], capture_output=True)
         check('yogafp-vhid --is-secure-input exits cleanly (0 or 1)', sec_r.returncode in (0, 1))
+        srv_r = _sp.run([vhid_bin, '--serve', '--socket', os.path.join(tmp, 'missing-vhid.sock')],
+                        input=b'STATUS\nQUIT\n', capture_output=True, timeout=5.0)
+        srv_st = json.loads((srv_r.stdout or b'{}').decode('utf-8').splitlines()[0]) if srv_r.returncode == 0 else {}
+        check('yogafp-vhid --serve reports disconnected on missing socket and exits on QUIT',
+              srv_r.returncode == 0 and srv_st.get('connected') is False and srv_st.get('keyboard_ready') is False)
+
+    # VirtualHID persistent --serve bridge (single child PID reused, crash recovery, clean close)
+    mock_srv = os.path.join(tmp, 'mock-vhid-serve.py')
+    mock_sock = os.path.join(tmp, 'mock-vhid.sock')
+    open(mock_sock, 'wb').close()
+    open(mock_srv, 'w').write(f'''#!{sys.executable}
+import sys, os, json
+pid = os.getpid()
+while True:
+    line = sys.stdin.buffer.readline()
+    if not line:
+        break
+    cmd = line.decode('utf-8').strip()
+    if cmd == 'STATUS':
+        sys.stdout.write(json.dumps({{"connected": True, "driver_activated": True, "driver_connected": True, "version_mismatched": False, "keyboard_ready": True, "pid": pid}}) + "\\n")
+        sys.stdout.flush()
+    elif cmd.startswith('TYPE '):
+        _, ent, clr, caps, slen = cmd.split()
+        sec = sys.stdin.buffer.read(int(slen))
+        sys.stdout.write(json.dumps({{"ok": len(sec) == int(slen), "pid": pid, "len": len(sec), "enter": int(ent), "clear": int(clr)}}) + "\\n")
+        sys.stdout.flush()
+    elif cmd == 'QUIT':
+        break
+''')
+    os.chmod(mock_srv, 0o700)
+    pv = vhid.VirtualHID(helper_path=mock_srv, sock_path=mock_sock, use_serve=True)
+    st1 = pv.status(force=True)
+    pid1 = pv._proc.pid if pv._proc else None
+    st2 = pv.status(force=True)
+    pid2 = pv._proc.pid if pv._proc else None
+    typed_ok = pv.type_secret('abc', press_enter=True, clear_first=True)
+    pid3 = pv._proc.pid if pv._proc else None
+    check('VirtualHID persistent serve reuses a single process without flapping',
+          st1['vhid_ready'] and st2['vhid_ready'] and typed_ok and pid1 is not None and pid1 == pid2 == pid3)
+    pv._proc.kill(); pv._proc.wait(timeout=2.0)
+    st3 = pv.status(force=True)
+    pid4 = pv._proc.pid if pv._proc else None
+    check('VirtualHID persistent serve recovers automatically after worker exit',
+          st3['vhid_ready'] and pid4 is not None and pid4 != pid1)
+    proc_ref = pv._proc
+    pv.close()
+    check('VirtualHID close terminates persistent worker cleanly',
+          pv._proc is None and proc_ref.poll() is not None)
 
     # unlock_type policy & VirtualHID dispatch
     mock_vhid.typed.clear()

@@ -621,6 +621,10 @@ cmd_enable_vhid() {
     say "Karabiner-DriverKit-VirtualHIDDevice is already installed"
   fi
 
+  if ! defaults read /Library/Preferences/com.apple.keyboardtype keyboardtype 2>/dev/null | grep -q '"10203-5824-33"'; then
+    defaults write /Library/Preferences/com.apple.keyboardtype keyboardtype -dict-add "10203-5824-33" -int 40 2>/dev/null || true
+  fi
+
   local vplist_src=""
   if [[ -f "$HERE/launchd/com.yogafp.vhid-daemon.plist" ]]; then
     vplist_src="$HERE/launchd/com.yogafp.vhid-daemon.plist"
@@ -643,7 +647,13 @@ cmd_enable_vhid() {
     [[ -S "$VHID_SOCK" ]] && break
     sleep 0.25
   done
-  if [[ -x "$PREFIX/yogafp-vhid" ]] && "$PREFIX/yogafp-vhid" --check >/dev/null 2>&1; then
+  local vhid_ok=1
+  if [[ -S "$SOCK" && -x "$BIN" ]]; then
+    "$BIN" status 2>/dev/null | grep -q '"vhid_ready": true' && vhid_ok=0
+  elif [[ -x "$PREFIX/yogafp-vhid" ]]; then
+    "$PREFIX/yogafp-vhid" --check >/dev/null 2>&1 && vhid_ok=0
+  fi
+  if [[ "$vhid_ok" -eq 0 ]]; then
     say "Virtual HID keyboard is active and ready!"
   else
     warn "Virtual HID keyboard is installed, waiting for Driver Extension approval."
@@ -653,6 +663,14 @@ cmd_enable_vhid() {
 }
 
 cmd_vhid_status() {
+  if [[ -S "$SOCK" && -x "$BIN" ]]; then
+    local st
+    if st="$("$BIN" status 2>/dev/null)"; then
+      echo "$st" | "$PREFIX/runtime/bin/python3" -c 'import sys, json; d=json.load(sys.stdin); print(json.dumps({"vhid_installed": d.get("vhid_installed"), "vhid_ready": d.get("vhid_ready"), "vhid_reason": d.get("vhid_reason")}))' 2>/dev/null || echo "$st"
+      echo "$st" | grep -q '"vhid_ready": true'
+      return $?
+    fi
+  fi
   if [[ -x "$PREFIX/yogafp-vhid" ]]; then
     "$PREFIX/yogafp-vhid" --check || true
   else

@@ -1,5 +1,5 @@
 """Virtual HID keyboard bridge using Karabiner-DriverKit-VirtualHIDDevice (v8.9.0, protocol v7)."""
-import os, json, time, subprocess
+import os, json, time, atexit, select, threading, subprocess
 from yogafp import core
 
 VHID_APP = '/Applications/.Karabiner-VirtualHIDDevice-Manager.app'
@@ -11,17 +11,115 @@ VHID_HELPER_PATHS = (
 
 
 class VirtualHID:
-    def __init__(self, helper_path=None, runner=None):
+    def __init__(self, helper_path=None, runner=None, sock_path=None, use_serve=None):
         self.helper_path = helper_path
         self.runner = runner or subprocess.run
+        self.sock_path = sock_path or VHID_SOCK
+        self._use_serve = (runner is None) if use_serve is None else bool(use_serve)
         self._cache = (0.0, None)
+        self._lock = threading.Lock()
+        self._proc = None
+        self._closed = False
+        if self._use_serve:
+            atexit.register(self.close)
 
     def helper(self):
         candidates = [self.helper_path] if self.helper_path else list(VHID_HELPER_PATHS)
         return next((p for p in candidates if p and os.path.isfile(p) and os.access(p, os.X_OK)), None)
 
     def installed(self):
-        return os.path.exists(VHID_APP) or os.path.exists(VHID_SOCK)
+        return os.path.exists(VHID_APP) or os.path.exists(self.sock_path)
+
+    def _kill_proc_locked(self):
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            proc = self._proc
+            if proc is not None and proc.poll() is None and proc.stdin is not None:
+                try:
+                    proc.stdin.write(b'QUIT\n')
+                    proc.stdin.flush()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+            self._kill_proc_locked()
+
+    def _ensure_proc_locked(self):
+        if self._closed:
+            return None
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                return self._proc
+            self._kill_proc_locked()
+        h = self.helper()
+        if not h or not os.path.exists(self.sock_path):
+            return None
+        try:
+            self._proc = subprocess.Popen(
+                [h, '--serve', '--socket', self.sock_path],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+                close_fds=True,
+            )
+            return self._proc
+        except OSError:
+            self._proc = None
+            return None
+
+    def _serve_exchange(self, payload_bytes, timeout=5.0):
+        with self._lock:
+            proc = self._ensure_proc_locked()
+            if proc is None or proc.stdin is None or proc.stdout is None:
+                return None
+            try:
+                proc.stdin.write(payload_bytes)
+                proc.stdin.flush()
+                fd = proc.stdout.fileno()
+                deadline = time.monotonic() + timeout
+                buf = bytearray()
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        self._kill_proc_locked()
+                        return None
+                    rlist, _, _ = select.select([fd], [], [], rem)
+                    if not rlist:
+                        self._kill_proc_locked()
+                        return None
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        self._kill_proc_locked()
+                        return None
+                    buf.extend(chunk)
+                    nl = buf.find(b'\n')
+                    if nl >= 0:
+                        line = bytes(buf[:nl]).decode('utf-8', 'replace').strip()
+                        return json.loads(line or '{}')
+            except Exception:
+                self._kill_proc_locked()
+                return None
 
     def status(self, force=False):
         now = time.time()
@@ -37,11 +135,21 @@ class VirtualHID:
             res = {'vhid_installed': False, 'vhid_ready': False, 'vhid_reason': 'not_installed'}
             self._cache = (now, res)
             return dict(res)
-        try:
-            r = self.runner([h, '--check'], capture_output=True, text=True, timeout=4.0)
-            info = json.loads((r.stdout or '{}').strip() or '{}')
-        except Exception:
-            info = {}
+        if self._use_serve:
+            if not os.path.exists(self.sock_path):
+                with self._lock:
+                    self._kill_proc_locked()
+                info = {'connected': False}
+            else:
+                info = self._serve_exchange(b'STATUS\n', timeout=4.0)
+                if info is None:
+                    info = self._serve_exchange(b'STATUS\n', timeout=4.0) or {}
+        else:
+            try:
+                r = self.runner([h, '--check'], capture_output=True, text=True, timeout=4.0)
+                info = json.loads((r.stdout or '{}').strip() or '{}')
+            except Exception:
+                info = {}
         ready = bool(info.get('keyboard_ready'))
         if ready:
             reason = 'ready'
@@ -66,6 +174,20 @@ class VirtualHID:
         h = self.helper()
         if not h:
             raise core.FPError('Virtual HID helper missing')
+        if self._use_serve:
+            raw = secret.encode('utf-8')
+            if not (1 <= len(raw) <= 1024):
+                raise core.FPError('secret length out of range')
+            header = f'TYPE {1 if press_enter else 0} {1 if clear_first else 0} -1 {len(raw)}\n'.encode('ascii')
+            payload = header + raw
+            resp = self._serve_exchange(payload, timeout=15.0)
+            if resp is None:
+                resp = self._serve_exchange(payload, timeout=15.0)
+            if resp is None:
+                raise core.FPError('Virtual HID typing failed')
+            if not resp.get('ok'):
+                raise core.FPError(resp.get('error') or 'Virtual HID typing failed')
+            return True
         args = [h, '--type']
         if press_enter:
             args.append('--enter')

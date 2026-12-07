@@ -889,6 +889,10 @@ def main():
         if a:
             d.broadcast(a['uid'], {'event': 'auth_end', 'auth': a['service'], 'auth_id': a['id'], 'result': 'cancelled'})
         try:
+            d.vhid.close()
+        except Exception:
+            pass
+        try:
             srv.close()
         except OSError:
             pass
@@ -900,6 +904,8 @@ def main():
         log.info('sensor ready')
     except Exception as e:
         log.warning('sensor not ready yet: %s', e)
+    if d.vhid.installed():
+        threading.Thread(target=d.vhid.status, daemon=True).start()
     while True:
         conn, _ = srv.accept()
         threading.Thread(target=d.serve_conn, args=(conn,), daemon=True).start()
