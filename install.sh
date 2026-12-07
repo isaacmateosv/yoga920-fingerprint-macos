@@ -51,6 +51,10 @@ PAM_LINE="auth       sufficient     $PAMMOD"
 
 FWEXT_SHA256=45f6e553ca59b0b3a17b4b93f6353ba43d71a7aa7d26205f732ca819365aa339
 LENOVO_SHA512=d839fa65adf4c952ecb4a5c4b2fc5b5bdedd8e02a421564bdc7fae1d281be4ea26fcde2333f2ab78d56cef0fdccce0a3cf429300b89544cdc9cfee6d0fe0db55
+VHID_VERSION=8.9.0
+VHID_PKG_URL="https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases/download/v${VHID_VERSION}/Karabiner-DriverKit-VirtualHIDDevice-${VHID_VERSION}.pkg"
+VHID_PKG_SHA256=bf2416f20094346fc5400a9b82a595ca857aa51d683ceed386f1c91b47663df8
+VHID_MGR=/Applications/.Karabiner-VirtualHIDDevice-Manager.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Manager
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -176,12 +180,13 @@ cmd_install() {
         --only-binary=:all: pip -r "$HERE/requirements.txt"
   fi
 
-  # Native components: PAM module, self-check, authorization plugin, OpenDirectory check helper
-  if [[ -f "$PB/pam_yogafp.so" && -f "$PB/pamcheck" && -d "$PB/YogaFPAuth.bundle" && -f "$PB/authtest" && -f "$PB/yogafp-odcheck" ]]; then
+  # Native components: PAM module, self-check, authorization plugin, OpenDirectory check helper, Virtual HID helper
+  if [[ -f "$PB/pam_yogafp.so" && -f "$PB/pamcheck" && -d "$PB/YogaFPAuth.bundle" && -f "$PB/authtest" && -f "$PB/yogafp-odcheck" && -f "$PB/yogafp-vhid" ]]; then
     cp "$PB/pam_yogafp.so" "$PB/pamcheck" "$PREFIX.new/"
     ditto "$PB/YogaFPAuth.bundle" "$PREFIX.new/YogaFPAuth.bundle"
     cp "$PB/authtest" "$PREFIX.new/YogaFP Self-Check"
     cp "$PB/yogafp-odcheck" "$PREFIX.new/yogafp-odcheck"
+    cp "$PB/yogafp-vhid" "$PREFIX.new/yogafp-vhid"
   else
     command -v cc >/dev/null || die "a C compiler is required (xcode-select --install), or use the .pkg"
     local build; build="$(mktemp -d)"; cp "$HERE/pam/"*.c "$HERE/pam/Makefile" "$build/"
@@ -192,6 +197,10 @@ cmd_install() {
     ditto "$build/YogaFPAuth.bundle" "$PREFIX.new/YogaFPAuth.bundle"
     cp "$build/authtest" "$PREFIX.new/YogaFP Self-Check"
     cp "$build/yogafp-odcheck" "$PREFIX.new/yogafp-odcheck"
+    rm -rf "$build"
+    build="$(mktemp -d)"; cp "$HERE/vhid/"* "$build/"
+    make -s -C "$build" >/dev/null || die "building the Virtual HID helper failed"
+    cp "$build/yogafp-vhid" "$PREFIX.new/yogafp-vhid"
     rm -rf "$build"
   fi
   # admin helper for later enable/disable steps (used by the menu bar app's setup assistant)
@@ -585,6 +594,50 @@ cmd_disable_admin() {
   say "restored $n admin-dialog definition(s)"
 }
 
+cmd_enable_vhid() {
+  need_root
+  local pkg="${VHID_PKG:-}" tmp=""
+  if [[ ! -x "$VHID_MGR" || ! -S "/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock" ]]; then
+    if [[ -z "$pkg" ]]; then
+      tmp="$(mktemp -d)"
+      pkg="$tmp/Karabiner-DriverKit-VirtualHIDDevice-${VHID_VERSION}.pkg"
+      say "Downloading Karabiner-DriverKit-VirtualHIDDevice v${VHID_VERSION}..."
+      curl -fsSL "$VHID_PKG_URL" -o "$pkg" || { rm -rf "$tmp"; die "download failed (pass --pkg FILE for offline install)"; }
+    else
+      [[ -f "$pkg" ]] || die "no such pkg: $pkg"
+    fi
+    [[ "$(shasum -a 256 "$pkg" | cut -d' ' -f1)" == "$VHID_PKG_SHA256" ]] \
+      || { [[ -n "$tmp" ]] && rm -rf "$tmp"; die "VirtualHIDDevice pkg SHA-256 mismatch"; }
+    say "Installing Karabiner-DriverKit-VirtualHIDDevice v${VHID_VERSION}..."
+    installer -pkg "$pkg" -target / || { [[ -n "$tmp" ]] && rm -rf "$tmp"; die "installer failed"; }
+    [[ -n "$tmp" ]] && rm -rf "$tmp"
+  else
+    say "Karabiner-DriverKit-VirtualHIDDevice is already installed"
+  fi
+
+  if [[ -x "$VHID_MGR" ]]; then
+    say "Activating VirtualHIDDevice Driver Extension..."
+    "$VHID_MGR" activate || true
+  fi
+  sleep 1
+  if "$PREFIX/yogafp-vhid" --check >/dev/null 2>&1; then
+    say "Virtual HID keyboard is active and ready!"
+  else
+    warn "Virtual HID keyboard is installed, waiting for Driver Extension approval."
+    echo "    Open: System Settings -> General -> Login Items & Extensions -> Driver Extensions"
+    echo "    Enable: .Karabiner-VirtualHIDDevice-Manager, then re-run: sudo $0 vhid-status"
+  fi
+}
+
+cmd_vhid_status() {
+  if [[ -x "$PREFIX/yogafp-vhid" ]]; then
+    "$PREFIX/yogafp-vhid" --check || true
+  else
+    echo "yogafp-vhid not installed"
+    return 1
+  fi
+}
+
 cmd_status() {
   echo "sensor on USB:    $(sensor_present && echo yes || echo no)"
   echo "daemon:           $([[ -S "$SOCK" ]] && echo running || echo 'not running')"
@@ -601,6 +654,7 @@ while [[ $# -gt 0 ]]; do
     --user) OPT_USER="$2"; shift 2 ;;
     --app-tested) APP_TESTED=1; shift ;;
     --all-panes) ALL_PANES=1; shift ;;
+    --pkg) VHID_PKG="$2"; shift 2 ;;
     *) die "unknown option $1" ;;
   esac
 done
@@ -608,6 +662,8 @@ case "$cmd" in
   install) cmd_install ;;
   enable-sudo) cmd_enable_sudo ;;
   disable-sudo) cmd_disable_sudo ;;
+  enable-vhid) cmd_enable_vhid ;;
+  vhid-status) cmd_vhid_status ;;
   uninstall) cmd_uninstall "${PURGE:-}" ;;
   update) cmd_update ;;
   admin-test) cmd_admin_test ;;

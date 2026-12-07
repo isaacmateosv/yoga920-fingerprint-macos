@@ -47,6 +47,9 @@ final class AppModel: ObservableObject {
     @Published var sudoEnabled = false
     @Published var adminEnabled = false
     @Published var hasUnlockCred = false
+    @Published var vhidInstalled = false
+    @Published var vhidReady = false
+    @Published var vhidReason = "not_installed"
     @Published var loginItemEnabled = false
     @Published var keepInMenuBar: Bool {
         didSet { UserDefaults.standard.set(keepInMenuBar, forKey: "keepInMenuBar") }
@@ -78,8 +81,9 @@ final class AppModel: ObservableObject {
     @Published var authMatchedFinger: String? = nil
     @Published var authPhase: Phase = .idle
 
-    // On-demand Spotlight-style Touch Fill pill (isolated from native PAM / Admin Dialogs)
+    // On-demand Spotlight-style Touch Fill pill & hands-free Passwords Auto-Unlock
     let touchFill = TouchFillController()
+    let secureAutoUnlock = SecureAutoUnlockController()
 
     private var activeCall: DaemonCall?
     private var watcher: DaemonCall?
@@ -98,12 +102,14 @@ final class AppModel: ObservableObject {
         }
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
         touchFill.appModel = self
+        secureAutoUnlock.appModel = self
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.dismissAuthHUD()
+                self.secureAutoUnlock.cancel(markDismissed: false)
                 self.refresh(checkIntegrations: false)
                 self.startWatching()
             }
@@ -184,6 +190,10 @@ final class AppModel: ObservableObject {
             self.failMax = r["fail_max"] as? Int ?? 5
             self.lockoutRemaining = r["lockout_remaining_s"] as? Int ?? 0
             self.hasUnlockCred = r["has_unlock_cred"] as? Bool ?? false
+            self.vhidInstalled = r["vhid_installed"] as? Bool ?? false
+            self.vhidReady = r["vhid_ready"] as? Bool ?? false
+            self.vhidReason = r["vhid_reason"] as? String ?? "not_installed"
+            self.secureAutoUnlock.evaluateCurrentIfNeeded()
 
             if let rawDetails = r["finger_details"] as? [[String: Any]] {
                 self.fingerDetails = rawDetails.compactMap { d in
@@ -332,6 +342,7 @@ final class AppModel: ObservableObject {
             authId = evId
             authStartedAt = Date()
             if touchFill.phase != .idle { touchFill.cancel() }
+            if secureAutoUnlock.isArmed { secureAutoUnlock.cancel(markDismissed: false) }
             beginAuthActivity()
             authService = svc
             authMatchedFinger = nil
@@ -396,6 +407,7 @@ final class AppModel: ObservableObject {
     func runInlineTest() {
         guard online && sensorReady && enrolled else { return }
         if touchFill.phase != .idle { touchFill.cancel() }
+        if secureAutoUnlock.isArmed { secureAutoUnlock.cancel(markDismissed: false) }
         cancelOperation()
         testPhase = .working
         testMatchedFinger = nil
@@ -442,6 +454,7 @@ final class AppModel: ObservableObject {
 
     private func beginOp(_ title: String, initialMessage: String = "Keep your finger off the sensor") {
         if touchFill.phase != .idle { touchFill.cancel() }
+        if secureAutoUnlock.isArmed { secureAutoUnlock.cancel(markDismissed: false) }
         cancelOperation()
         opTitle = title
         opMessage = initialMessage
@@ -614,11 +627,24 @@ final class AppModel: ObservableObject {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("YogaFP")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let f = dir.appendingPathComponent("\(action).command")
+        let headline: String
+        let hint: String
+        switch action {
+        case "enable-sudo":
+            headline = "turn on fingerprint for sudo"
+            hint = "Type your password below. Then touch the sensor twice when asked."
+        case "enable-vhid":
+            headline = "install & activate Virtual HID keyboard driver"
+            hint = "Type your password below. You may need to approve the Driver Extension once in System Settings."
+        default:
+            headline = "turn off fingerprint for sudo"
+            hint = "Type your password below."
+        }
         let script = """
         #!/bin/bash
         clear
-        echo "YogaFP: \(action == "enable-sudo" ? "turn on fingerprint for sudo" : "turn off fingerprint for sudo")"
-        echo "Type your password below. \(action == "enable-sudo" ? "Then touch the sensor twice when asked." : "")"
+        echo "YogaFP: \(headline)"
+        echo "\(hint)"
         echo
         sudo /usr/local/libexec/yoga-fp/yogafp-admin.sh \(action)
         echo
@@ -679,6 +705,10 @@ final class AppModel: ObservableObject {
         runAdminHelper(["sync-admin-panes"], title: "Updating password-backed admin panes")
     }
 
+    func enableVirtualHID() {
+        sudoInTerminal("enable-vhid")
+    }
+
     func setUnlockCred(password: String, completion: @escaping (Bool, String?) -> Void) {
         DaemonCall().start(["op": "set_cred", "password": password], readTimeout: 8.0, onEvent: { _ in }) { [weak self] r in
             guard let self else { return }
@@ -733,6 +763,8 @@ final class AppModel: ObservableObject {
         sudo PAM: \(sudoEnabled ? "enabled" : "disabled")
         Admin Dialogs: \(adminEnabled ? "enabled" : "disabled")
         Root Unlock Vault: \(hasUnlockCred ? "saved" : "not saved")
+        Virtual HID Driver: installed=\(vhidInstalled) ready=\(vhidReady) (\(vhidReason))
+        Passwords Auto-Unlock: \(secureAutoUnlock.enabled ? "enabled" : "disabled")
         Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (entries: \(touchFill.entries.count), accessibility: \(touchFill.accessibilityGranted))
         Login Item: \(loginItemEnabled ? "enabled" : "disabled")
         """
@@ -742,7 +774,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.0" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.7.0" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }

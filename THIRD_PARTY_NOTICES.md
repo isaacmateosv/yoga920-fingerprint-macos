@@ -14,6 +14,7 @@ The installer package bundles or builds on the following components. Each remain
 | [cffi](https://cffi.readthedocs.io), [pycparser](https://github.com/eliben/pycparser) | Dependencies of cryptography | MIT / BSD 3-Clause |
 | [PyUSB](https://pyusb.github.io/pyusb/) | USB access | BSD 3-Clause |
 | [libusb-package](https://github.com/pyocd/libusb-package) (bundles [libusb](https://libusb.info)) | USB backend library | Apache 2.0 (package), LGPL-2.1 (libusb) |
+| [Karabiner-DriverKit-VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice) | Optional DriverKit virtual keyboard for Passwords / Lock Screen (protocol v7) | Boost Software License 1.0 (© Takayama Fumihiko) |
 
 **Not included:** Lenovo/Synaptics firmware (`6_07f_Lenovo.xpfwext`). Download Lenovo's official driver package
 `n1cgn08w.exe` (support page DS120491); the installer verifies its SHA-512 and extracts the file. Packages built

@@ -6,7 +6,7 @@ import os, sys, json, time, socket, tempfile, threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import numpy as np, cv2
-from yogafp import core, daemon, cli
+from yogafp import core, daemon, cli, vhid
 
 core.KC_SERVICE = 'yoga-fp-selftest-delete-me'
 core.FINGER_ON, core.FINGER_OFF = 25.0, 8.0
@@ -77,11 +77,37 @@ def check(name, cond):
     results.append((name, bool(cond))); print('  %-60s %s' % (name, 'PASS' if cond else 'FAIL'))
 
 
+class MockVirtualHID:
+    def __init__(self, ready=True, installed=True, locked=True):
+        self.ready = ready
+        self.installed = installed
+        self.locked = locked
+        self.typed = []
+
+    def status(self, force=False):
+        return {
+            'vhid_installed': self.installed,
+            'vhid_ready': self.ready,
+            'vhid_reason': 'ready' if self.ready else ('not_installed' if not self.installed else 'not_ready'),
+        }
+
+    def is_ready(self):
+        return self.ready
+
+    def type_secret(self, secret, press_enter=True, clear_first=False):
+        self.typed.append((secret, press_enter, clear_first))
+        return True
+
+    def is_screen_locked(self):
+        return self.locked
+
+
 def run():
     tmp = tempfile.mkdtemp(prefix='yogafp-test-')
     store = core.Store(tmp, system_keychain=False, key_bytes=os.urandom(32))
     fs = FakeSensor()
-    d = daemon.Daemon(store=store, sensor=fs,
+    mock_vhid = MockVirtualHID(ready=True, installed=True, locked=True)
+    d = daemon.Daemon(store=store, sensor=fs, vhid=mock_vhid,
                       password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery')
     d.login_time = lambda uid: time.time()          # pretend the user just logged in with their password
     core.REGIONS[:] = SMALL_REGIONS
@@ -302,6 +328,46 @@ def run():
     check('consume_match with include_cred cannot be reused', r_reuse['ok'] and not r_reuse['valid'] and 'password' not in r_reuse)
     r = call({'op': 'clear_cred'}, me)
     check('clear_cred deletes unlock credential', r['ok'] and r['cleared'] and not d.creds.has(me))
+
+    # Virtual HID (yogafp-vhid --dry-run keymap & Caps Lock compensation + unlock_type op)
+    import subprocess as _sp
+    vhid_bin = os.path.join(ROOT, 'vhid', 'yogafp-vhid')
+    if os.path.isfile(vhid_bin):
+        all_ascii = ''.join(chr(c) for c in range(0x20, 0x7f))
+        dr = _sp.run([vhid_bin, '--type', '--enter', '--caps=0', '--dry-run'],
+                     input=all_ascii.encode('utf-8'), capture_output=True)
+        evs = json.loads(dr.stdout.decode('utf-8')) if dr.returncode == 0 else []
+        check('yogafp-vhid maps all 95 printable ASCII chars + Enter', dr.returncode == 0 and len(evs) == 96 and evs[-1] == [0, 40])
+        dr_caps = _sp.run([vhid_bin, '--type', '--caps=1', '--dry-run'],
+                          input=b'aA1!', capture_output=True)
+        evs_caps = json.loads(dr_caps.stdout.decode('utf-8')) if dr_caps.returncode == 0 else []
+        check('yogafp-vhid compensates Caps Lock for letters only',
+              dr_caps.returncode == 0 and evs_caps == [[2, 4], [0, 4], [0, 30], [2, 30]])
+
+    # unlock_type policy & VirtualHID dispatch
+    mock_vhid.typed.clear()
+    r = call({'op': 'unlock_type', 'service': 'passwords'}, me)
+    check('unlock_type refuses when no unlock cred is saved', not r['ok'] and 'no unlock credential' in r['error'])
+    call({'op': 'set_cred', 'password': 'correct-horse-battery'}, me)
+    mock_vhid.ready = False
+    r = call({'op': 'unlock_type', 'service': 'passwords'}, me)
+    check('unlock_type refuses when Virtual HID is not ready', not r['ok'] and 'Virtual HID' in r['error'])
+    mock_vhid.ready = True
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0
+    for _ in range(3): fs.touch(B, 0, 0, 0)
+    r = call({'op': 'unlock_type', 'service': 'passwords', 'tries': 3, 'timeout': 2}, me)
+    check('unlock_type does not type on impostor', r['ok'] and not r['match'] and not r['typed'] and len(mock_vhid.typed) == 0)
+    d.locked_until.clear(); d.fails.clear(); d.password_required.clear(); fs.queue.clear()
+    fs.touch(A, 6, -2, 2)
+    r = call({'op': 'unlock_type', 'service': 'passwords', 'tries': 3, 'press_enter': True}, me)
+    check('unlock_type verifies finger and emits secret via VirtualHID',
+          r['ok'] and r['match'] and r['typed'] and mock_vhid.typed[-1] == ('correct-horse-battery', True, False))
+    fs.queue.clear(); fs.frames_left = 0; fs.gap = 0; fs.touch(A, 6, -2, 2)
+    r = call({'op': 'unlock_type', 'service': 'touchfill', 'secret_override': 'vpn-secret!', 'press_enter': False}, me)
+    check('unlock_type supports Touch Fill secret_override',
+          r['ok'] and r['match'] and r['typed'] and mock_vhid.typed[-1] == ('vpn-secret!', False, False))
+    call({'op': 'clear_cred'}, me)
+    mock_vhid.typed.clear()
     r = call({'op': 'verify', 'nonce': 'not-hex!'}, me)
     check('malformed nonce is refused', not r['ok'])
     fs.touch(B, 0, 0, 0); fs.touch(B, 4, 4, 0); fs.touch(B, -4, 3, 0); n4 = os.urandom(16).hex()

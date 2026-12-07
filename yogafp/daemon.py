@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))                                  # yogafp package
 sys.path.insert(0, os.environ.get('YOGAFP_VALIDITY_SRC', os.path.join(os.path.dirname(HERE), 'vendor')))
 
-from yogafp import core, __version__ as VERSION
+from yogafp import core, vhid as vhid_mod, __version__ as VERSION
 
 SOCK = os.environ.get('YOGAFP_SOCKET', '/var/run/yogafpd.sock')
 DATA = os.environ.get('YOGAFP_DATA', '/Library/Application Support/yoga-fp')
@@ -52,10 +52,11 @@ def peer_pid(conn):
 
 
 class Daemon:
-    def __init__(self, store=None, sensor=None, async_adapt=False, password_verifier=None, creds=None):
+    def __init__(self, store=None, sensor=None, async_adapt=False, password_verifier=None, creds=None, vhid=None):
         self.store = store or core.Store(DATA)
         self.creds = creds or core.CredStore(self.store)
         self.password_verifier = password_verifier or core.verify_od_password
+        self.vhid = vhid or vhid_mod.VirtualHID()
         self.sensor = sensor
         self.async_adapt = async_adapt
         self.lock = threading.Lock()
@@ -378,7 +379,8 @@ class Daemon:
                     'auth_id': (a['id'] if auth_active else None),
                     'auth_service': (a['service'] if auth_active else None),
                     'grant': self.grants.get(uid, 0) > time.time(),
-                    'has_unlock_cred': self.creds.has(uid)}
+                    'has_unlock_cred': self.creds.has(uid),
+                    **self.vhid.status()}
 
         if op == 'history':
             return {'history': list(self.history.get(uid, []))}
@@ -483,7 +485,7 @@ class Daemon:
             self.notify_status(uid)
             return {'granted_until': self.grants[uid]}
 
-        if op not in ('verify', 'enroll', 'add', 'delete', 'setup', 'test', 'add_finger', 'remove_finger', 'rename_finger'):
+        if op not in ('verify', 'unlock_type', 'enroll', 'add', 'delete', 'setup', 'test', 'add_finger', 'remove_finger', 'rename_finger'):
             raise core.FPError('unknown op')
 
         finger = req.get('finger')
@@ -517,8 +519,8 @@ class Daemon:
             if new_name != finger and new_name in have:
                 raise core.FPError('a finger named %r is already enrolled' % new_name)
 
-        # Privileged sudo/admin verify preempts a casual UI sensor test instead of failing with 'busy'.
-        is_privileged_verify = (op == 'verify') and bool(req.get('service') or req.get('nonce'))
+        # Privileged sudo/admin verify (and unlock_type) preempts a casual UI sensor test instead of failing with 'busy'.
+        is_privileged_verify = (op == 'verify' and bool(req.get('service') or req.get('nonce'))) or op == 'unlock_type'
         if not self.lock.acquire(blocking=False):
             uc = self._ui_cancel
             if is_privileged_verify and uc is not None:
@@ -597,6 +599,29 @@ class Daemon:
                     if matched:
                         end_ev['finger'] = matched
                     self.broadcast(uid, end_ev)
+
+            if op == 'unlock_type':
+                service = str(req.get('service', 'passwords'))[:32]
+                if service not in ('passwords', 'coreauth', 'touchfill', 'lockscreen'):
+                    raise core.FPError('invalid unlock_type service')
+                tries, tmo = int(req.get('tries', 3)), float(req.get('timeout', 15))
+                press_enter = bool(req.get('press_enter', True))
+                clear_first = bool(req.get('clear_first', False))
+                secret_override = req.get('secret_override')
+                if secret_override is not None and (not isinstance(secret_override, str) or not secret_override):
+                    raise core.FPError('invalid secret_override')
+                if secret_override is None and not self.creds.has(uid):
+                    raise core.FPError('no unlock credential saved')
+                if not self.vhid.is_ready():
+                    raise core.FPError('Virtual HID keyboard is not ready')
+                ok, why, matched = self.do_verify(uid, cap, tries, tmo)
+                if not ok:
+                    self.record_history(uid, service, why)
+                    return {'match': False, 'typed': False, 'reason': why}
+                secret = secret_override if secret_override is not None else self.creds.load(uid)
+                self.vhid.type_secret(secret, press_enter=press_enter, clear_first=clear_first)
+                self.record_history(uid, service, 'match', matched)
+                return {'match': True, 'typed': True, **({'finger': matched} if matched else {})}
 
             if op == 'test':           # diagnostic scores for threshold tuning; own uid only for non-root
                 samples = self.store.load(uid)

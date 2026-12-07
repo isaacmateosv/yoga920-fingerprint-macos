@@ -435,6 +435,9 @@ struct IntegrationsPane: View {
                 // Opt-in Root Unlock Credential Vault
                 UnlockVaultCard(model: model)
 
+                // Apple Passwords & CoreAuthUI Auto-Unlock (Virtual HID)
+                PasswordsAutoUnlockCard(model: model, controller: model.secureAutoUnlock)
+
                 // On-demand Spotlight-style Touch Fill pill
                 TouchFillCard(
                     touchFill: model.touchFill,
@@ -485,7 +488,7 @@ struct IntegrationsPane: View {
                     Label("Privacy & macOS Security Boundaries", systemImage: "hand.raised")
                         .font(.headline)
                     Text("• Biometric feature points are encrypted with AES-256-GCM (System Keychain key) in a root-only folder; raw images never touch disk.")
-                    Text("• Full SIP stays enabled: macOS requires Apple's Secure Enclave hardware to unlock AppleKeyStore/Data Protection on Lock Screen, Apple Pay, and Apple Passwords, so those stay password-based.")
+                    Text("• Full SIP stays enabled: Apple Passwords & Secure Input prompts use an Apple-notarized DriverKit virtual keyboard driven strictly by root after a live fingerprint match.")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -504,6 +507,67 @@ struct IntegrationsPane: View {
         draftMethod = model.method
         draftThreshold = Double(model.threshold)
         syncedConfig = true
+    }
+}
+
+struct PasswordsAutoUnlockCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var controller: SecureAutoUnlockController
+
+    private var statusBadge: (text: String, color: Color) {
+        if model.vhidReady && model.hasUnlockCred { return ("Ready", .green) }
+        if !model.vhidInstalled { return ("Driver Needed", .orange) }
+        if !model.vhidReady {
+            return (model.vhidReason == "driver_not_approved" ? "Approve Extension" : "Not Ready", .orange)
+        }
+        return ("Save Password", .orange)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Apple Passwords & Secure Prompts", systemImage: "key.fill")
+                    .font(.headline)
+                Text(statusBadge.text)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(statusBadge.color)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(statusBadge.color.opacity(0.14), in: Capsule())
+                Spacer()
+                Toggle("Auto-Unlock Passwords", isOn: $controller.enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            Text("Hands-free fingerprint unlock for Apple Passwords, Keychain Access, and system authentication prompts via DriverKit Virtual HID (works inside Secure Event Input with zero idle CPU).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                if !model.vhidInstalled || !model.vhidReady {
+                    Button(model.vhidInstalled ? "Re-run Virtual HID Setup…" : "Install Virtual HID Driver…") {
+                        model.enableVirtualHID()
+                    }
+                    .disabled(model.setupBusy)
+                    if model.vhidReason == "driver_not_approved" {
+                        Button("Open Driver Extensions…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                }
+                Button("Refresh") { model.refresh(checkIntegrations: true) }
+                    .controlSize(.small)
+                Spacer()
+                Text(model.vhidReady ? "Virtual HID active" : "Status: \(model.vhidReason)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

@@ -410,12 +410,16 @@ final class TouchFillController: ObservableObject {
         updatePill()
     }
 
+    private var useVirtualHID = false
+
     private func armedTitle() -> String {
         entries.count > 1 ? "Touch sensor · \(selectedLabel)" : "Touch sensor to fill"
     }
 
     private func armedSubtitle() -> String {
-        let base = accessibilityGranted ? "Auto-paste into \(targetAppName)" : "Copy for \(targetAppName) · ⌘V"
+        let base = useVirtualHID
+            ? "Virtual HID → \(targetAppName)"
+            : (accessibilityGranted ? "Auto-paste into \(targetAppName)" : "Copy for \(targetAppName) · ⌘V")
         return entries.count > 1 ? "↑↓ switch (\(entries.count)) · \(base)" : base
     }
 
@@ -457,14 +461,15 @@ final class TouchFillController: ObservableObject {
         let appName = frontApp?.localizedName ?? "current app"
         targetAppName = appName
 
-        // Fail fast and honestly if Secure Event Input is active (e.g. Apple Passwords lock screen).
-        if TouchFillPaster.isSecureInputActive {
+        let secureInput = TouchFillPaster.isSecureInputActive
+        if secureInput && !appModel.vhidReady {
             showTransient(.blocked,
-                          title: "\(appName) blocks Touch Fill",
-                          subtitle: "macOS Secure Input forbids paste here",
-                          delay: 1.9)
+                          title: "\(appName) blocks paste",
+                          subtitle: "Enable Virtual HID in Settings to fill here",
+                          delay: 2.1)
             return
         }
+        useVirtualHID = secureInput && appModel.vhidReady
 
         dismissWork?.cancel()
         activeCall?.cancel()
@@ -476,7 +481,24 @@ final class TouchFillController: ObservableObject {
 
         let call = DaemonCall()
         activeCall = call
-        call.start(["op": "verify", "tries": 3], onEvent: { [weak self] ev in
+        let req: [String: Any]
+        if useVirtualHID {
+            guard let secret = TouchFillVault.load(label: selectedLabel), !secret.isEmpty else {
+                showTransient(.failed, title: "No saved password", subtitle: "Save one in YogaFP Settings", delay: 1.6)
+                return
+            }
+            req = [
+                "op": "unlock_type",
+                "service": "touchfill",
+                "tries": 3,
+                "timeout": 15,
+                "press_enter": autoReturn,
+                "secret_override": secret,
+            ]
+        } else {
+            req = ["op": "verify", "tries": 3]
+        }
+        call.start(req, onEvent: { [weak self] ev in
             guard let self, self.phase == .armed else { return }
             switch ev["event"] as? String {
             case "place":
@@ -498,12 +520,21 @@ final class TouchFillController: ObservableObject {
             self.removeDismissMonitors()
 
             if r["ok"] as? Bool == true, r["match"] as? Bool == true {
+                let finger = r["finger"] as? String
                 let label = self.selectedLabel
+                if self.useVirtualHID {
+                    self.playSubtleChime(success: true)
+                    self.showTransient(.filled,
+                                       title: finger.map { "Filled · \($0)" } ?? "Filled",
+                                       subtitle: "\(label) → \(self.targetAppName) (Virtual HID)",
+                                       delay: 0.70)
+                    self.appModel?.refresh(checkIntegrations: false)
+                    return
+                }
                 guard let secret = TouchFillVault.load(label: label), !secret.isEmpty else {
                     self.showTransient(.failed, title: "No saved password", subtitle: "Save one in YogaFP Settings", delay: 1.6)
                     return
                 }
-                let finger = r["finger"] as? String
                 let outcome = TouchFillPaster.deliver(secret, autoReturn: self.autoReturn)
                 self.playSubtleChime(success: outcome != .blockedBySecureInput)
                 switch outcome {
@@ -661,7 +692,7 @@ final class TouchFillController: ObservableObject {
 // MARK: - Pure AppKit + CoreAnimation Spotlight-Style Liquid Glass Pill
 
 @MainActor
-private final class TouchFillPillContentView: NSView {
+final class TouchFillPillContentView: NSView {
     private let bg = NSVisualEffectView()
     private let iconBadge = NSView()
     private let iconView = NSImageView()

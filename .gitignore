@@ -16,4 +16,5 @@ run-data/
 authplugin/YogaFPAuth.bundle/
 authplugin/authtest
 authplugin/yogafp-odcheck
+vhid/yogafp-vhid
 dist/

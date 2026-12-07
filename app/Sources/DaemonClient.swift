@@ -52,6 +52,8 @@ struct HistoryItem: Identifiable, Equatable {
         switch service {
         case "sudo": return "Terminal sudo"
         case "admin": return "Admin Dialog"
+        case "passwords", "coreauth": return "Passwords & Secure Prompts"
+        case "touchfill": return "Touch Fill"
         case "verify": return "Sensor Test"
         case "password": return "Password Refresh"
         case "vault": return "Root Unlock Vault"
