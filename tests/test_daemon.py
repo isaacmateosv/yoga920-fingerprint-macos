@@ -79,7 +79,7 @@ def check(name, cond):
 
 def run():
     tmp = tempfile.mkdtemp(prefix='yogafp-test-')
-    store = core.Store(tmp, system_keychain=False)
+    store = core.Store(tmp, system_keychain=False, key_bytes=os.urandom(32))
     fs = FakeSensor()
     d = daemon.Daemon(store=store, sensor=fs)
     d.login_time = lambda uid: time.time()          # pretend the user just logged in with their password
@@ -363,7 +363,7 @@ def run():
     r = call({'op': 'remove_finger', 'finger': 'Nope'}, me)
     check('removing an unknown finger is refused', not r['ok'])
 
-    # cross-uid template swap must fail authentication
+    # cross-uid template swap and wrong-key / tampered ciphertext must fail authentication
     other = me + 1
     os.makedirs(os.path.dirname(store.path(other)), exist_ok=True)
     open(store.path(other), 'wb').write(open(store.path(me), 'rb').read())
@@ -372,6 +372,21 @@ def run():
     except core.FPError:
         swapped = True
     check('template copied to another uid fails authentication', swapped)
+    os.remove(store.path(other))
+    wrong_store = core.Store(tmp, system_keychain=False, key_bytes=os.urandom(32))
+    try:
+        wrong_store.load(me); wrong_key_rejected = False
+    except core.FPError:
+        wrong_key_rejected = True
+    check('template decrypted with wrong key fails authentication', wrong_key_rejected)
+    raw_blob = bytearray(open(store.path(me), 'rb').read())
+    raw_blob[-1] ^= 0xff
+    open(store.path(other), 'wb').write(raw_blob)
+    try:
+        store.load(other); tamper_rejected = False
+    except core.FPError:
+        tamper_rejected = True
+    check('tampered template ciphertext fails authentication', tamper_rejected)
     os.remove(store.path(other))
 
     # busy lock
@@ -398,11 +413,37 @@ def run():
             except OSError: return
             threading.Thread(target=d.serve_conn, args=(c,), daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
-    cli.SOCK = sock
-    res = cli.call({'op': 'status'})
-    check('socket round-trip; daemon sees our real uid', res['ok'] and res['uid'] == me)
-    res = cli.call({'op': 'status', 'uid': 0})
-    check('socket: spoofed uid in request is rejected', not res['ok'])
+    can_connect = True
+    try:
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        probe.connect(sock)
+        probe.close()
+    except PermissionError:
+        can_connect = False
+    if can_connect:
+        cli.SOCK = sock
+        res = cli.call({'op': 'status'})
+        check('socket round-trip; daemon sees our real uid', res['ok'] and res['uid'] == me)
+        res = cli.call({'op': 'status', 'uid': 0})
+        check('socket: spoofed uid in request is rejected', not res['ok'])
+    else:
+        def pair_call(req):
+            sc, cc = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            threading.Thread(target=d.serve_conn, args=(sc,), daemon=True).start()
+            f = cc.makefile('rwb', buffering=0)
+            f.write((json.dumps(req) + '\n').encode())
+            out = {}
+            for line in f:
+                msg = json.loads(line)
+                if msg.get('done'):
+                    out = msg
+                    break
+            f.close(); cc.close()
+            return out
+        res = pair_call({'op': 'status'})
+        check('socketpair round-trip; daemon sees our real uid', res['ok'] and res['uid'] == me)
+        res = pair_call({'op': 'status', 'uid': 0})
+        check('socketpair: spoofed uid in request is rejected', not res['ok'])
     srv.close()
 
     # a finger that lands gradually must be captured only once fully pressed

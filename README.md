@@ -1,6 +1,6 @@
 # Lenovo Yoga 920 fingerprint on macOS — Synaptics/Validity 06cb:0081
 
-**yoga-fp (v0.5.0)**: native macOS fingerprint authentication for `sudo`, **11+ macOS admin dialogs**, and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
+**yoga-fp (v0.5.7)**: native macOS fingerprint authentication for `sudo`, **13 macOS admin dialogs**, **Touch Fill Anywhere** (Spotlight-style floating pill), and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
 
 Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a live Touch ID HUD), an `AuthorizationPlugin` (`YogaFPAuth.bundle`) covering installers, App Store, app helpers, Keychain Access, and System Settings, a **regular native macOS app** (`YogaFP.app`) with an optional menu-bar companion, and a one-command installer. Built on a patched [python-validity](https://github.com/uunicorn/python-validity) plus a host-side RootSIFT + orientation-checked RANSAC matcher, because this sensor's 2016 firmware cannot match fingerprints on-chip.
 
@@ -15,9 +15,9 @@ Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a
  yogafpd  (root LaunchDaemon, event-driven)  ── encrypted templates  /Library/Application Support/yoga-fp  (root, 0700)
    │  UNIX socket (LOCAL_PEERCRED)              key: System keychain
    ├── pam_yogafp.so      → sudo (via /etc/pam.d/sudo_local)
-   ├── YogaFPAuth.bundle  → 14 macOS admin dialogs (App Store, Installers, helpers, System Settings, Keychain)
+   ├── YogaFPAuth.bundle  → 13 macOS admin dialogs (App Store, Installers, helpers, System Settings, Keychain)
    ├── yogafp / yogafp-askpass CLI (SSH_ASKPASS / SUDO_ASKPASS backed by macOS Login Keychain)
-   └── YogaFP.app         → regular native Touch ID–style macOS app & live sudo HUD
+   └── YogaFP.app         → native Touch ID–style macOS app, live sudo HUD, & Touch Fill Anywhere pill
 ```
 
 * **Pairing / firmware:** the sensor is formatted with the 0090 partition layout (ROM 6.7 b164 has no signed
@@ -160,6 +160,10 @@ After installing, the same commands are available as `sudo /usr/local/libexec/yo
   would work around it, but is deliberately not done.
 * **Not possible:** the Passwords app, Keychain prompts, Apple Pay and the App Store use LocalAuthentication, which
   only accepts Apple's Touch ID hardware.
+
+## Touch Fill Anywhere
+
+YogaFP includes an on-demand Spotlight-style **Touch Fill Anywhere** pill (`⌥Space`, `⌘\`, or `⌃⌥Space`, configurable in *Integrations & Security*). Press the shortcut in any standard app, browser, or VPN password field, touch the sensor, and YogaFP auto-pastes your Login Keychain–stored secret (restoring your previous clipboard automatically via concealed pasteboard types, or using `⌘V` copy-only mode if Accessibility is not granted). Secure Event Input fields (such as Apple Passwords) block synthetic `CGEvent` paste under full SIP.
 
 ## Security model
 

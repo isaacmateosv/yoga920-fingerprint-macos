@@ -60,9 +60,13 @@ class FPError(Exception):
 class Store:
     """Per-user encrypted template files in `root` (one file per uid), key in a Keychain."""
 
-    def __init__(self, root, system_keychain=None):
+    def __init__(self, root, system_keychain=None, key_bytes=None):
         self.root = root
         self.system = (os.geteuid() == 0) if system_keychain is None else system_keychain
+        if key_bytes is not None and len(key_bytes) != 32:
+            raise ValueError('key_bytes must be 32 bytes')
+        self._key_bytes = bytes(key_bytes) if key_bytes is not None else None
+        self._uses_memory_key = key_bytes is not None
 
     def path(self, uid):
         return os.path.join(self.root, 'templates', '%d.enc' % int(uid))
@@ -74,6 +78,13 @@ class Store:
         return 'root' if self.system else getpass.getuser()
 
     def key(self, create=False):
+        if self._uses_memory_key:
+            if self._key_bytes is not None:
+                return self._key_bytes
+            if not create:
+                raise FPError('template key not found in memory store')
+            self._key_bytes = secrets.token_bytes(32)
+            return self._key_bytes
         r = subprocess.run(['/usr/bin/security', 'find-generic-password', '-a', self._account(),
                             '-s', KC_SERVICE, '-w'] + self._kc_args(), capture_output=True, text=True)
         if r.returncode == 0 and r.stdout.strip():
@@ -89,6 +100,9 @@ class Store:
         return k
 
     def delete_key(self):
+        if self._uses_memory_key:
+            self._key_bytes = None
+            return
         subprocess.run(['/usr/bin/security', 'delete-generic-password', '-a', self._account(),
                         '-s', KC_SERVICE] + self._kc_args(), capture_output=True)
 
