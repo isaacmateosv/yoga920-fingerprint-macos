@@ -143,6 +143,9 @@ enum TouchFillPaster {
     static func requestAccessibility() {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     static var isSecureInputActive: Bool { IsSecureEventInputEnabled() }
@@ -405,12 +408,33 @@ final class TouchFillController: ObservableObject {
         let idx = entries.firstIndex(of: selectedLabel) ?? 0
         let next = (idx + step % entries.count + entries.count) % entries.count
         selectedLabel = entries[next]
+        let prevUseVirtualHID = useVirtualHID
+        updateUseVirtualHID()
         titleText = armedTitle()
         subtitleText = armedSubtitle()
         updatePill()
+        if prevUseVirtualHID || useVirtualHID {
+            activeCall?.cancel()
+            activeCall = nil
+            startArmedDaemonCall()
+        }
     }
 
     private var useVirtualHID = false
+    private var armedSecureInput = false
+
+    private static func isPrintableASCII(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7e }
+    }
+
+    private func updateUseVirtualHID() {
+        guard let appModel, appModel.vhidReady else {
+            useVirtualHID = false
+            return
+        }
+        let selectedSecret = TouchFillVault.load(label: selectedLabel)
+        useVirtualHID = armedSecureInput || (!accessibilityGranted && selectedSecret.map(Self.isPrintableASCII) == true)
+    }
 
     private func armedTitle() -> String {
         entries.count > 1 ? "Touch sensor · \(selectedLabel)" : "Touch sensor to fill"
@@ -469,7 +493,8 @@ final class TouchFillController: ObservableObject {
                           delay: 2.1)
             return
         }
-        useVirtualHID = secureInput && appModel.vhidReady
+        armedSecureInput = secureInput
+        updateUseVirtualHID()
 
         dismissWork?.cancel()
         activeCall?.cancel()
@@ -478,7 +503,10 @@ final class TouchFillController: ObservableObject {
         subtitleText = armedSubtitle()
         showPill()
         installDismissMonitors()
+        startArmedDaemonCall()
+    }
 
+    private func startArmedDaemonCall() {
         let call = DaemonCall()
         activeCall = call
         let req: [String: Any]

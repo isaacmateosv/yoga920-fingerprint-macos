@@ -253,6 +253,8 @@ EOF
 
   # Menu bar app
   pkill -x YogaFP 2>/dev/null || true
+  local prev_app_hash=""
+  [[ -f "$APP/Contents/MacOS/YogaFP" ]] && prev_app_hash="$(shasum -a 256 "$APP/Contents/MacOS/YogaFP" 2>/dev/null | cut -d' ' -f1 || true)"
   if [[ -d "$PB/YogaFP.app" ]]; then
     rm -rf "$APP"; ditto "$PB/YogaFP.app" "$APP"; say "Menu bar app: $APP"
   elif [[ -d "$HERE/app/build/YogaFP.app" ]] && [[ -z "$(find "$HERE/app/Sources" -newer "$HERE/app/build/YogaFP.app/Contents/MacOS/YogaFP" 2>/dev/null)" ]]; then
@@ -269,7 +271,15 @@ EOF
   else
     warn "swiftc not found: skipping the menu bar app (install Xcode or the Command Line Tools, or use the .pkg)"
   fi
-  [[ -d "$APP" ]] && { chown -R root:admin "$APP"; chmod -R go-w "$APP"; }
+  if [[ -d "$APP" ]]; then
+    chown -R root:admin "$APP"; chmod -R go-w "$APP"
+    local new_app_hash=""
+    [[ -f "$APP/Contents/MacOS/YogaFP" ]] && new_app_hash="$(shasum -a 256 "$APP/Contents/MacOS/YogaFP" 2>/dev/null | cut -d' ' -f1 || true)"
+    # Ad-hoc binaries change CDHash on every update, leaving a stale ON toggle in System Settings.
+    if [[ -n "$prev_app_hash" && -n "$new_app_hash" && "$prev_app_hash" != "$new_app_hash" ]] && codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc'; then
+      tccutil reset Accessibility com.yogafp.menubar >/dev/null 2>&1 || true
+    fi
+  fi
 
   sed -e "s#@PREFIX@#$PREFIX#g" -e "s#@DATA@#$DATA#g" -e "s#@LABEL@#$LABEL#g" "$HERE/launchd/yogafpd.plist.in" > "$PLIST"
   chown root:wheel "$PLIST"; chmod 644 "$PLIST"

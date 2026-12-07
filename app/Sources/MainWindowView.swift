@@ -457,7 +457,8 @@ struct IntegrationsPane: View {
                     touchFill: model.touchFill,
                     enrolled: model.enrolled,
                     online: model.online,
-                    sensorReady: model.sensorReady
+                    sensorReady: model.sensorReady,
+                    vhidReady: model.vhidReady
                 )
 
                 // Recognition Sensitivity card
@@ -735,6 +736,7 @@ struct TouchFillCard: View {
     let enrolled: Bool
     let online: Bool
     let sensorReady: Bool
+    let vhidReady: Bool
 
     @State private var showingPasswordSheet = false
     @State private var draftLabel = "Mac Login"
@@ -830,15 +832,18 @@ struct TouchFillCard: View {
                     .toggleStyle(.checkbox)
 
                 HStack(spacing: 8) {
-                    Image(systemName: touchFill.accessibilityGranted ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .foregroundStyle(touchFill.accessibilityGranted ? .green : .orange)
+                    let ready = touchFill.accessibilityGranted || vhidReady
+                    Image(systemName: ready ? "checkmark.circle.fill" : "exclamationmark.circle")
+                        .foregroundStyle(ready ? .green : .orange)
                     Text(touchFill.accessibilityGranted
                          ? "Auto-paste ready · restores your previous clipboard automatically"
-                         : "Copy-only mode (⌘V) · grant Accessibility to auto-paste directly")
+                         : (vhidReady
+                            ? "Auto-fill ready via Virtual HID · no Accessibility permission needed"
+                            : "Copy-only mode (⌘V) · grant Accessibility to auto-paste (if already on after an update, remove − and re-add YogaFP)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    if !touchFill.accessibilityGranted {
+                    if !touchFill.accessibilityGranted && !vhidReady {
                         Button("Enable Auto-Paste…") {
                             TouchFillPaster.requestAccessibility()
                         }
@@ -858,6 +863,9 @@ struct TouchFillCard: View {
         .padding(16)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
         .onAppear { touchFill.refreshStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            touchFill.refreshStatus()
+        }
         .sheet(isPresented: $showingPasswordSheet) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Save Touch Fill Entry")
