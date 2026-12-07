@@ -1,6 +1,6 @@
 # Lenovo Yoga 920 fingerprint on macOS — Synaptics/Validity 06cb:0081
 
-**yoga-fp (v0.7.0)**: native macOS fingerprint authentication for `sudo`, **up to 15 macOS admin dialogs**, **Apple Passwords & `CoreAuthUI` auto-unlock**, **Touch Fill Anywhere** (multi-entry Spotlight pill), and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
+**yoga-fp (v0.8.0)**: native macOS fingerprint authentication for **macOS Lock Screen** (AppleKeyStore-safe), **Apple Passwords & `CoreAuthUI`**, `sudo`, **up to 15 macOS admin dialogs**, **Touch Fill Anywhere** (multi-entry Spotlight pill), and `yogafp-askpass` (SSH/Git CLI helper) on macOS (Hackintosh, full SIP) with the Synaptics/Validity **06cb:0081** sensor (`57K0 FM-3297-004`, ROM 6.7 build 164) built into the **Lenovo Yoga 920 (80Y7)**.
 
 Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a live Touch ID HUD), an `AuthorizationPlugin` (`YogaFPAuth.bundle`) covering installers, App Store, app helpers, Keychain Access, and System Settings, a **regular native macOS app** (`YogaFP.app`) with an optional menu-bar companion, and a one-command installer. Built on a patched [python-validity](https://github.com/uunicorn/python-validity) plus a host-side RootSIFT + orientation-checked RANSAC matcher, because this sensor's 2016 firmware cannot match fingerprints on-chip.
 
@@ -18,7 +18,7 @@ Includes a zero-polling root daemon (`yogafpd`), a PAM module for `sudo` (with a
    ├── YogaFPAuth.bundle  → up to 15 macOS admin dialogs (App Store, Installers, helpers, System Settings, Keychain)
    ├── yogafp-vhid        → root-only Virtual HID keyboard bridge (Karabiner-DriverKit-VirtualHIDDevice v8.9.0)
    ├── yogafp / yogafp-askpass CLI (SSH_ASKPASS / SUDO_ASKPASS backed by macOS Login Keychain)
-   └── YogaFP.app         → native macOS app, live sudo HUD, Passwords Auto-Unlock, & Touch Fill pill
+   └── YogaFP.app         → native macOS app, Lock Screen & Passwords Auto-Unlock, live sudo HUD, & Touch Fill pill
 ```
 
 * **Pairing / firmware:** the sensor is formatted with the 0090 partition layout (ROM 6.7 b164 has no signed
@@ -158,13 +158,14 @@ After installing, the same commands are available as `sudo /usr/local/libexec/yo
 * **Password-only panes (Users & Groups, Privacy & Security):** These panes extract the administrator's *password* from the authorization context. By default they keep Apple's standard password dialog (`NEEDS_PASSWORD_RIGHTS` in `install.sh`). If you opt in to the **Root Unlock Credential** (`yogafp cred set` or *Integrations & Security → Root Unlock Credential*), your OpenDirectory-verified password is encrypted with AES-256-GCM in `/Library/Application Support/yoga-fp/creds` and `sync-admin-panes` / `enable-admin` enables fingerprint for those panes too.
 * **Not possible via LocalAuthentication:** Apple Pay and native `biometrickitd` Touch ID APIs only accept Apple's Secure Enclave hardware. For **Apple Passwords**, `CoreAuthUI`, and **Keychain Access**, YogaFP uses the Virtual HID integration below.
 
-## Apple Passwords & Secure Prompts (Virtual HID)
+## Apple Passwords & macOS Lock Screen (Virtual HID)
 
-Because `Passwords.app` and `CoreAuthUI` enforce **macOS Secure Event Input** (`IsSecureEventInputEnabled()`) and block userspace `CGEvent` / clipboard paste under full SIP, YogaFP pairs the opt-in **Root Unlock Credential** with an Apple-notarized DriverKit virtual keyboard (`pqrs-org/Karabiner-DriverKit-VirtualHIDDevice` `v8.9.0`):
+Because `Passwords.app` and `CoreAuthUI` enforce **macOS Secure Event Input** (`IsSecureEventInputEnabled()`) and macOS requires Apple's Secure Enclave (`pam_aks.so`) or your login password to keep **AppleKeyStore / Data Protection** (Share Sheet, Siri, AirDrop certs) unlocked on the **Lock Screen**, YogaFP pairs an opt-in **Root Unlock Credential** with an Apple-notarized DriverKit virtual keyboard (`pqrs-org/Karabiner-DriverKit-VirtualHIDDevice` `v8.9.0`):
 
 1. Install & activate the DriverKit extension: `sudo ./install.sh enable-vhid` (and approve `.Karabiner-VirtualHIDDevice-Manager` once in *System Settings → General → Login Items & Extensions → Driver Extensions*).
 2. Save your OpenDirectory-verified password in **Root Unlock Credential** (*Integrations & Security* or `yogafp cred set`).
-3. Opening **Passwords**, **Keychain Access**, or a `CoreAuthUI` prompt automatically displays a floating Liquid Glass pill — touch the sensor and `yogafpd` verifies your finger and emits hardware-level HID keystrokes strictly as root (with Caps Lock compensation).
+3. **Apple Passwords & `CoreAuthUI`:** opening Passwords, Keychain Access, or a system auth prompt displays a floating Liquid Glass pill — touch the sensor and `yogafpd` verifies your finger and emits hardware-level HID keystrokes strictly as root (with Caps Lock compensation).
+4. **macOS Lock Screen:** resting or tapping your finger on the awake Lock Screen unlocks in ~0.35s via Virtual HID while leaving `/etc/pam.d/screensaver*` and `use-login-window-ui` completely untouched — surviving every macOS update and keeping AppleKeyStore / Data Protection 100% unlocked. A root-side `CGSessionScreenIsLocked` guard aborts typing if the screen was already unlocked manually.
 
 ## Touch Fill Anywhere
 
@@ -199,7 +200,7 @@ YogaFP includes an on-demand Spotlight-style **Touch Fill Anywhere** pill (`⌥S
   Homebrew) fall back to a venv, whose base runtime stays admin-writable (the installer warns).
 * **Small sensor.** 112×112 px partial prints; accuracy depends on good enrollment coverage. Measure with
   `yogafp test` before relying on it. The threshold favours rejecting over accepting.
-* **Lock screen / login stay password-only.** macOS requires Apple's Secure Enclave hardware (`pam_aks.so`) or your login password to unlock AppleKeyStore / Data Protection (Share Sheet, Siri, AirDrop certs), so third-party readers are intentionally not used there.
+* **Lock screen & AppleKeyStore / Data Protection:** `/etc/pam.d/screensaver*` is intentionally untouched. Instead, Lock Screen unlock uses the Virtual HID keyboard with your Root Unlock Credential so `loginwindow` unlocks AppleKeyStore / Data Protection identically to typing your password. If you do not enable the Root Unlock Credential + Virtual HID, the Lock Screen remains password-only.
 * **Admin dialogs** use an authorization plugin; a broken plugin can affect admin prompts. Keep `disable-admin`
   handy (Terminal `sudo` with your password is independent of it) and a bootable rescue USB.
 

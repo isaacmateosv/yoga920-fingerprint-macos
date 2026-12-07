@@ -366,6 +366,30 @@ def run():
     r = call({'op': 'unlock_type', 'service': 'touchfill', 'secret_override': 'vpn-secret!', 'press_enter': False}, me)
     check('unlock_type supports Touch Fill secret_override',
           r['ok'] and r['match'] and r['typed'] and mock_vhid.typed[-1] == ('vpn-secret!', False, False))
+
+    # Lock Screen instant resting-finger capture + root screen-locked safety guard
+    ref_ls = os.path.join(tmp, 'ls-ref.npy')
+    np.save(ref_ls, fs.base.astype(np.float32))
+    orig_ref_path = d.store.root
+    # Resting finger at start of lockscreen verify (blank-ref already exists, instant=True)
+    fs_ls = FakeSensor()
+    fs_ls.touch(A, 5, -2, 1); fs_ls.gap = 0; fs_ls.grab(); fs_ls.frames_left = 200
+    d_ls = daemon.Daemon(store=store, sensor=fs_ls, vhid=mock_vhid,
+                         password_verifier=lambda uid, pw: uid == me and pw == 'correct-horse-battery')
+    d_ls.login_time = lambda uid: time.time()
+    # Save blank-ref inside tmp so Capture uses it
+    np.save(os.path.join(tmp, 'blank-ref.npy'), fs_ls.base.astype(np.float32))
+    mock_vhid.typed.clear()
+    mock_vhid.locked = False
+    r_unlocked = d_ls.handle({'op': 'unlock_type', 'service': 'lockscreen', 'instant': True, 'clear_first': True}, me, emit, never)
+    check('lockscreen safety guard aborts typing if already unlocked',
+          r_unlocked['match'] and not r_unlocked['typed'] and r_unlocked['reason'] == 'already_unlocked' and len(mock_vhid.typed) == 0)
+    mock_vhid.locked = True
+    fs_ls.queue.clear(); fs_ls.frames_left = 0
+    fs_ls.touch(A, 5, -2, 1); fs_ls.gap = 0; fs_ls.grab(); fs_ls.frames_left = 200
+    r_locked = d_ls.handle({'op': 'unlock_type', 'service': 'lockscreen', 'instant': True, 'clear_first': True}, me, emit, never)
+    check('lockscreen instant capture unlocks resting finger when locked',
+          r_locked['match'] and r_locked['typed'] and mock_vhid.typed[-1] == ('correct-horse-battery', True, True))
     call({'op': 'clear_cred'}, me)
     mock_vhid.typed.clear()
     r = call({'op': 'verify', 'nonce': 'not-hex!'}, me)

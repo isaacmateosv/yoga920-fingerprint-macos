@@ -81,9 +81,10 @@ final class AppModel: ObservableObject {
     @Published var authMatchedFinger: String? = nil
     @Published var authPhase: Phase = .idle
 
-    // On-demand Spotlight-style Touch Fill pill & hands-free Passwords Auto-Unlock
+    // On-demand Spotlight-style Touch Fill pill, Passwords Auto-Unlock, & Lock Screen Unlock
     let touchFill = TouchFillController()
     let secureAutoUnlock = SecureAutoUnlockController()
+    let lockScreen = LockScreenController()
 
     private var activeCall: DaemonCall?
     private var watcher: DaemonCall?
@@ -103,6 +104,7 @@ final class AppModel: ObservableObject {
         self.keepInMenuBar = UserDefaults.standard.bool(forKey: "keepInMenuBar")
         touchFill.appModel = self
         secureAutoUnlock.appModel = self
+        lockScreen.appModel = self
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -343,12 +345,15 @@ final class AppModel: ObservableObject {
             authStartedAt = Date()
             if touchFill.phase != .idle { touchFill.cancel() }
             if secureAutoUnlock.isArmed { secureAutoUnlock.cancel(markDismissed: false) }
+            lockScreen.cancel()
             beginAuthActivity()
             authService = svc
             authMatchedFinger = nil
             authPhase = .working
             authMessage = "Touch the fingerprint sensor"
-            AuthPanel.show(self)
+            if !lockScreen.isScreenLocked {
+                AuthPanel.show(self)
+            }
             startAuthWatchdog(generation: gen, expectedId: evId)
         case "lift":
             authMessage = (ev["msg"] as? String) ?? "Lift your finger"
@@ -408,6 +413,7 @@ final class AppModel: ObservableObject {
         guard online && sensorReady && enrolled else { return }
         if touchFill.phase != .idle { touchFill.cancel() }
         if secureAutoUnlock.isArmed { secureAutoUnlock.cancel(markDismissed: false) }
+        lockScreen.cancel()
         cancelOperation()
         testPhase = .working
         testMatchedFinger = nil
@@ -455,6 +461,7 @@ final class AppModel: ObservableObject {
     private func beginOp(_ title: String, initialMessage: String = "Keep your finger off the sensor") {
         if touchFill.phase != .idle { touchFill.cancel() }
         if secureAutoUnlock.isArmed { secureAutoUnlock.cancel(markDismissed: false) }
+        lockScreen.cancel()
         cancelOperation()
         opTitle = title
         opMessage = initialMessage
@@ -765,6 +772,7 @@ final class AppModel: ObservableObject {
         Root Unlock Vault: \(hasUnlockCred ? "saved" : "not saved")
         Virtual HID Driver: installed=\(vhidInstalled) ready=\(vhidReady) (\(vhidReason))
         Passwords Auto-Unlock: \(secureAutoUnlock.enabled ? "enabled" : "disabled")
+        Lock Screen Unlock: \(lockScreen.enabled ? "enabled" : "disabled")
         Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (entries: \(touchFill.entries.count), accessibility: \(touchFill.accessibilityGranted))
         Login Item: \(loginItemEnabled ? "enabled" : "disabled")
         """
@@ -774,7 +782,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.7.0" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.0" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }

@@ -141,6 +141,17 @@ struct OverviewPane: View {
                     }
                     Divider()
                     QuickToggleRow(
+                        title: "Unlock macOS Lock Screen with Fingerprint",
+                        subtitle: (model.vhidReady && model.hasUnlockCred)
+                            ? "Active via Virtual HID (keeps AppleKeyStore & Share Sheet unlocked)"
+                            : "Requires Virtual HID driver & Root Unlock Credential",
+                        isOn: model.lockScreen.enabled,
+                        disabled: !model.enrolled || !model.vhidReady || !model.hasUnlockCred
+                    ) {
+                        model.lockScreen.enabled.toggle()
+                    }
+                    Divider()
+                    QuickToggleRow(
                         title: "Start YogaFP at Login",
                         subtitle: "Keeps the live sudo authentication panel ready automatically",
                         isOn: model.loginItemEnabled,
@@ -435,6 +446,9 @@ struct IntegrationsPane: View {
                 // Opt-in Root Unlock Credential Vault
                 UnlockVaultCard(model: model)
 
+                // macOS Lock Screen Unlock (AKS/Data Protection Safe via Virtual HID)
+                LockScreenCard(model: model, controller: model.lockScreen)
+
                 // Apple Passwords & CoreAuthUI Auto-Unlock (Virtual HID)
                 PasswordsAutoUnlockCard(model: model, controller: model.secureAutoUnlock)
 
@@ -507,6 +521,52 @@ struct IntegrationsPane: View {
         draftMethod = model.method
         draftThreshold = Double(model.threshold)
         syncedConfig = true
+    }
+}
+
+struct LockScreenCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var controller: LockScreenController
+
+    private var badge: (text: String, color: Color) {
+        if !controller.enabled { return ("Off", .secondary) }
+        if model.vhidReady && model.hasUnlockCred && model.enrolled { return ("AKS Safe · Ready", .green) }
+        return ("Setup Needed", .orange)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("macOS Lock Screen", systemImage: "lock.display")
+                    .font(.headline)
+                Text(badge.text)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(badge.color)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(badge.color.opacity(0.14), in: Capsule())
+                Spacer()
+                Toggle("Enable Lock Screen Unlock", isOn: $controller.enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            Text("Rest or tap your finger on the Lock Screen to unlock seamlessly (~0.35s) via DriverKit Virtual HID — leaves /etc/pam.d/screensaver* untouched so AppleKeyStore, Data Protection, Share Sheet, Siri, and AirDrop stay 100% unlocked.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Toggle("Clear stray characters before typing password (⌘A + Backspace)", isOn: $controller.clearFieldBeforeTyping)
+                .font(.subheadline)
+                .toggleStyle(.checkbox)
+
+            if !model.vhidReady || !model.hasUnlockCred {
+                Text("Requires Virtual HID driver active and Root Unlock Credential saved above.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -898,6 +958,12 @@ struct ActivityPane: View {
                               detail: model.sensorReady ? "Paired & ready" : (model.sensorPresent ? "Detected, initializing" : "Not detected"))
                     HealthRow(label: "Terminal sudo PAM", ok: model.sudoEnabled, detail: model.sudoEnabled ? "Enabled" : "Disabled")
                     HealthRow(label: "Admin Dialog Plugin", ok: model.adminEnabled, detail: model.adminEnabled ? "Enabled" : "Disabled")
+                    HealthRow(label: "Root Unlock Vault", ok: model.hasUnlockCred, detail: model.hasUnlockCred ? "Saved (OD-verified)" : "Not set")
+                    HealthRow(label: "Virtual HID Driver", ok: model.vhidReady, detail: model.vhidReady ? "Active (protocol v7)" : model.vhidReason)
+                    HealthRow(label: "Passwords Auto-Unlock", ok: model.secureAutoUnlock.enabled && model.vhidReady && model.hasUnlockCred,
+                              detail: model.secureAutoUnlock.enabled ? "Enabled" : "Disabled")
+                    HealthRow(label: "Lock Screen Unlock", ok: model.lockScreen.enabled && model.vhidReady && model.hasUnlockCred,
+                              detail: model.lockScreen.enabled ? "Enabled (AKS-safe)" : "Disabled")
                 }
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))

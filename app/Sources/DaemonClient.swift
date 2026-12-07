@@ -52,6 +52,7 @@ struct HistoryItem: Identifiable, Equatable {
         switch service {
         case "sudo": return "Terminal sudo"
         case "admin": return "Admin Dialog"
+        case "lockscreen": return "Lock Screen"
         case "passwords", "coreauth": return "Passwords & Secure Prompts"
         case "touchfill": return "Touch Fill"
         case "verify": return "Sensor Test"
@@ -72,6 +73,7 @@ struct HistoryItem: Identifiable, Equatable {
         case "locked": return "Locked (password required)"
         case "saved": return "Unlock credential saved"
         case "cleared": return "Unlock credential cleared"
+        case "skipped_unlocked": return "Skipped (already unlocked)"
         case "enrolled": return finger.map { "Enrolled \($0)" } ?? "Enrolled"
         case "added": return finger.map { "Added \($0)" } ?? "Added finger"
         case "improved": return finger.map { "Improved \($0)" } ?? "Added touches"

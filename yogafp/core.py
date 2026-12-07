@@ -551,9 +551,13 @@ class Capture:
                 return None
         return None
 
-    def take_blank(self, trusted=False):
-        """trusted=True (enrollment start, user was told to lift) may (re)write the stored reference."""
+    def take_blank(self, trusted=False, instant=False):
+        """trusted=True (enrollment start, user was told to lift) may (re)write the stored reference.
+        instant=True (Lock Screen unlock): if blank-ref.npy exists, accept a resting finger immediately."""
         ref = self._ref()
+        if instant and not trusted and ref is not None:
+            self.blank = ref
+            return
         # Fast path on verify: if 1 grab matches the stored no-finger reference, start listening immediately (~250 ms faster)
         # without flashing a spurious "Keep your finger off the sensor" prompt when the sensor is already clear.
         if not trusted and ref is not None:

@@ -302,7 +302,7 @@ class Daemon:
             except Exception as e:
                 log.warning('template adaptation skipped: %s', e)
 
-    def do_verify(self, uid, cap, tries, timeout, learn=True):
+    def do_verify(self, uid, cap, tries, timeout, learn=True, instant=False):
         block = self.policy_block(uid)
         if block:
             log.info('verify uid=%d refused: %s', uid, block)
@@ -311,7 +311,7 @@ class Daemon:
             raise core.FPError('too many failed attempts; try again in a minute')
         samples, labels, _, pre_rs = self.load_meta_cached(uid)
         thr, method = self.threshold(), self.method()
-        cap.take_blank()
+        cap.take_blank(instant=instant)
         for i in range(tries):
             cap.emit({'event': 'place', 'msg': 'Touch the fingerprint sensor', 'try': i + 1, 'of': tries})
             ft = cap.probe(timeout)
@@ -605,6 +605,7 @@ class Daemon:
                 if service not in ('passwords', 'coreauth', 'touchfill', 'lockscreen'):
                     raise core.FPError('invalid unlock_type service')
                 tries, tmo = int(req.get('tries', 3)), float(req.get('timeout', 15))
+                instant = bool(req.get('instant', False)) and (service == 'lockscreen')
                 press_enter = bool(req.get('press_enter', True))
                 clear_first = bool(req.get('clear_first', False))
                 secret_override = req.get('secret_override')
@@ -614,10 +615,14 @@ class Daemon:
                     raise core.FPError('no unlock credential saved')
                 if not self.vhid.is_ready():
                     raise core.FPError('Virtual HID keyboard is not ready')
-                ok, why, matched = self.do_verify(uid, cap, tries, tmo)
+                ok, why, matched = self.do_verify(uid, cap, tries, tmo, instant=instant)
                 if not ok:
                     self.record_history(uid, service, why)
                     return {'match': False, 'typed': False, 'reason': why}
+                if service == 'lockscreen' and self.vhid.is_screen_locked() is False:
+                    self.record_history(uid, service, 'skipped_unlocked', matched)
+                    return {'match': True, 'typed': False, 'reason': 'already_unlocked',
+                            **({'finger': matched} if matched else {})}
                 secret = secret_override if secret_override is not None else self.creds.load(uid)
                 self.vhid.type_secret(secret, press_enter=press_enter, clear_first=clear_first)
                 self.record_history(uid, service, 'match', matched)
