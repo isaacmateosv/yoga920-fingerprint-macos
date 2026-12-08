@@ -417,6 +417,9 @@ while True:
     pid3 = pv._proc.pid if pv._proc else None
     check('VirtualHID persistent serve reuses a single process without flapping',
           st1['vhid_ready'] and st2['vhid_ready'] and typed_ok and pid1 is not None and pid1 == pid2 == pid3)
+    li_lid, _, li_caps = pv.get_layout_info(uid=os.getuid(), fallback_layout='com.apple.keylayout.LatinAmerican', fallback_caps=0)
+    check('get_layout_info honors GUI fallback_layout over root --layout-info',
+          li_lid == 'com.apple.keylayout.LatinAmerican' and li_caps == 0)
     pv._proc.kill(); pv._proc.wait(timeout=2.0)
     st3 = pv.status(force=True)
     pid4 = pv._proc.pid if pv._proc else None

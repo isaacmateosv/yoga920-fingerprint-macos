@@ -1,6 +1,8 @@
 """Virtual HID keyboard bridge using Karabiner-DriverKit-VirtualHIDDevice (v8.9.0, protocol v7)."""
-import os, re, pwd, json, time, atexit, select, plistlib, threading, subprocess
+import os, re, pwd, json, time, atexit, select, logging, plistlib, threading, subprocess
 from yogafp import core
+
+log = logging.getLogger('yogafpd')
 
 _LAYOUT_RE = re.compile(r'^[A-Za-z0-9._ -]{1,128}$')
 KEYBOARDTYPE_PLIST = '/Library/Preferences/com.apple.keyboardtype.plist'
@@ -211,30 +213,27 @@ class VirtualHID:
 
     def get_layout_info(self, uid=None, fallback_layout=None, fallback_caps=None):
         kbd_type = _vhid_kbd_type()
-        layout_id = None
         caps = fallback_caps if fallback_caps in (0, 1) else None
-        h = self.helper()
-        if h:
-            cmd = [h, '--layout-info']
-            if os.geteuid() == 0 and uid is not None and int(uid) != 0:
-                cmd = ['/bin/launchctl', 'asuser', str(int(uid)), h, '--layout-info']
-            try:
-                r = self.runner(cmd, capture_output=True, text=True, timeout=2.0)
-                stderr = r.stderr or ''
-                if r.returncode == 0 and 'Connection Invalid' not in stderr:
-                    info = json.loads((r.stdout or '{}').strip() or '{}')
-                    lid = info.get('layout_id')
-                    if isinstance(lid, str) and _LAYOUT_RE.fullmatch(lid.strip()):
-                        layout_id = lid.strip()
-                    if info.get('caps') in (0, 1):
-                        caps = int(info['caps'])
-            except Exception:
-                pass
-        if not layout_id and isinstance(fallback_layout, str) and _LAYOUT_RE.fullmatch(fallback_layout.strip()):
-            layout_id = fallback_layout.strip()
-        if not layout_id:
-            layout_id = _hitoolbox_layout(uid) or ''
-        return layout_id, kbd_type, caps
+        if isinstance(fallback_layout, str) and _LAYOUT_RE.fullmatch(fallback_layout.strip()):
+            return fallback_layout.strip(), kbd_type, caps
+
+        layout_id = _hitoolbox_layout(uid)
+        if not layout_id and (os.geteuid() != 0 or uid in (None, 0)):
+            h = self.helper()
+            if h:
+                try:
+                    r = self.runner([h, '--layout-info'], capture_output=True, text=True, timeout=2.0)
+                    stderr = r.stderr or ''
+                    if r.returncode == 0 and 'Connection Invalid' not in stderr:
+                        info = json.loads((r.stdout or '{}').strip() or '{}')
+                        lid = info.get('layout_id')
+                        if isinstance(lid, str) and _LAYOUT_RE.fullmatch(lid.strip()):
+                            layout_id = lid.strip()
+                        if caps is None and info.get('caps') in (0, 1):
+                            caps = int(info['caps'])
+                except Exception:
+                    pass
+        return layout_id or '', kbd_type, caps
 
     def type_secret(self, secret, press_enter=True, clear_first=False, uid=None, layout_id=None, caps=None):
         if not isinstance(secret, str) or not secret:
@@ -248,6 +247,8 @@ class VirtualHID:
                 raise core.FPError('secret length out of range')
             eff_layout, kbd_type, eff_caps = self.get_layout_info(
                 uid=uid, fallback_layout=layout_id, fallback_caps=caps)
+            log.info('vhid type_secret layout=%r kbd_type=%d caps=%s enter=%s clear=%s',
+                     eff_layout or 'default-us', kbd_type, eff_caps, press_enter, clear_first)
             caps_arg = -1 if eff_caps is None else (1 if eff_caps else 0)
             if eff_layout:
                 header = f'TYPE {1 if press_enter else 0} {1 if clear_first else 0} {caps_arg} {len(raw)} {kbd_type} {eff_layout}\n'.encode('ascii')
