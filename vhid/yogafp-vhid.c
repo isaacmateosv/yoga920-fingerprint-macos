@@ -6,6 +6,7 @@
  *   yogafp-vhid --serve [--socket PATH]
  *   yogafp-vhid --type [--enter] [--clear-first] [--dry-run] [--caps=0|1] [--layout ID] [--kbd-type N] [--socket PATH]
  *   yogafp-vhid --layout-info
+ *   yogafp-vhid --verify-secure-target
  *   yogafp-vhid --is-locked
  *   yogafp-vhid --is-secure-input
  *
@@ -920,8 +921,10 @@ static int cmd_serve(const char *sock_path, int verify_root) {
     return 0;
 }
 
+extern int yogafp_verify_secure_target(void);
+
 int main(int argc, char **argv) {
-    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0, mode_serve = 0, mode_layout = 0;
+    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0, mode_serve = 0, mode_layout = 0, mode_verify_target = 0;
     int enter = 0, clear_first = 0, dry_run = 0;
     int caps_override = -1;
     uint32_t kbd_type = 40;
@@ -934,6 +937,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--serve") == 0) mode_serve = 1;
         else if (strcmp(argv[i], "--type") == 0) mode_type = 1;
         else if (strcmp(argv[i], "--layout-info") == 0) mode_layout = 1;
+        else if (strcmp(argv[i], "--verify-secure-target") == 0) mode_verify_target = 1;
         else if (strcmp(argv[i], "--is-locked") == 0) mode_locked = 1;
         else if (strcmp(argv[i], "--is-secure-input") == 0) mode_secure = 1;
         else if (strcmp(argv[i], "--enter") == 0) enter = 1;
@@ -956,6 +960,7 @@ int main(int argc, char **argv) {
 
     if (mode_locked) return cmd_is_locked();
     if (mode_secure) return cmd_is_secure_input();
+    if (mode_verify_target) return yogafp_verify_secure_target();
     if (mode_layout) return cmd_layout_info();
     if (mode_serve) return cmd_serve(sock_path, verify_root);
 

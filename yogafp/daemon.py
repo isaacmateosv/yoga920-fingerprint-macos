@@ -59,6 +59,14 @@ def peer_pid(conn):
 _libsystem = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
 _libsystem.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
 _libsystem.proc_pidpath.restype = ctypes.c_int
+_libsystem.csops.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
+_libsystem.csops.restype = ctypes.c_int
+
+CS_OPS_STATUS = 0
+CS_VALID = 0x00000001
+CS_RESTRICT = 0x00000800
+CS_RUNTIME = 0x00010000
+CS_DEBUGGED = 0x10000000
 
 
 def peer_exe_path(pid):
@@ -71,6 +79,22 @@ def peer_exe_path(pid):
     return os.path.realpath(buf.value.decode('utf-8', 'replace'))
 
 
+def peer_cs_flags(pid):
+    if pid <= 0:
+        return None
+    flags = ctypes.c_uint32(0)
+    if _libsystem.csops(int(pid), CS_OPS_STATUS, ctypes.byref(flags), ctypes.sizeof(flags)) != 0:
+        return None
+    return int(flags.value)
+
+
+def cs_flags_trusted(flags):
+    return (flags is not None
+            and (flags & CS_VALID) != 0
+            and (flags & (CS_RUNTIME | CS_RESTRICT)) != 0
+            and (flags & CS_DEBUGGED) == 0)
+
+
 def is_trusted_unlock_caller(caller, pid):
     if caller == 0:
         return True
@@ -79,9 +103,11 @@ def is_trusted_unlock_caller(caller, pid):
         return False
     try:
         st = os.stat(exe)
-        return st.st_uid == 0 and (st.st_mode & 0o022) == 0
+        if not (st.st_uid == 0 and (st.st_mode & 0o022) == 0):
+            return False
     except OSError:
         return False
+    return cs_flags_trusted(peer_cs_flags(pid))
 
 
 class Daemon:
@@ -499,6 +525,9 @@ class Daemon:
             return res
 
         if op == 'set_cred':
+            if not self.caller_verifier(caller, pid):
+                log.warning('set_cred rejected for untrusted caller uid=%d pid=%d', caller, pid)
+                raise core.FPError('unauthorized caller for set_cred')
             now = self.now()
             if now < self.cred_locked_until.get(uid, 0):
                 raise core.FPError('too many wrong password attempts; try again in a minute')
@@ -523,6 +552,9 @@ class Daemon:
             return {'saved': True, 'has_unlock_cred': True}
 
         if op == 'clear_cred':
+            if not self.caller_verifier(caller, pid):
+                log.warning('clear_cred rejected for untrusted caller uid=%d pid=%d', caller, pid)
+                raise core.FPError('unauthorized caller for clear_cred')
             self.creds.delete(uid)
             self.record_history(uid, 'vault', 'cleared')
             self.notify_status(uid)
@@ -687,17 +719,33 @@ class Daemon:
                     self.record_history(uid, service, why)
                     return {'match': False, 'typed': False, 'reason': why}
                 # Fail-CLOSED context guards immediately before releasing Virtual HID keystrokes.
-                if service == 'lockscreen' and self.vhid.is_screen_locked(uid) is not True:
-                    self.record_history(uid, service, 'skipped_unlocked', matched)
-                    return {'match': True, 'typed': False, 'reason': 'not_locked',
-                            **({'finger': matched} if matched else {})}
-                if service in ('passwords', 'coreauth') and self.vhid.is_secure_input(uid) is not True:
-                    self.record_history(uid, service, 'skipped_unsecure', matched)
-                    return {'match': True, 'typed': False, 'reason': 'not_secure_input',
-                            **({'finger': matched} if matched else {})}
+                if service == 'lockscreen':
+                    if self.vhid.is_screen_locked(uid) is not True:
+                        self.record_history(uid, service, 'skipped_unlocked', matched)
+                        return {'match': True, 'typed': False, 'reason': 'not_locked',
+                                **({'finger': matched} if matched else {})}
+                elif service in ('passwords', 'coreauth'):
+                    if self.vhid.is_screen_locked(uid) is not False:
+                        self.record_history(uid, service, 'skipped_locked', matched)
+                        return {'match': True, 'typed': False, 'reason': 'screen_locked',
+                                **({'finger': matched} if matched else {})}
+                    if self.vhid.is_secure_input(uid) is not True:
+                        self.record_history(uid, service, 'skipped_unsecure', matched)
+                        return {'match': True, 'typed': False, 'reason': 'not_secure_input',
+                                **({'finger': matched} if matched else {})}
+                    if self.vhid.is_verified_secure_target(uid) is not True:
+                        self.record_history(uid, service, 'skipped_unverified_target', matched)
+                        return {'match': True, 'typed': False, 'reason': 'not_secure_target',
+                                **({'finger': matched} if matched else {})}
+                elif service == 'touchfill':
+                    if self.vhid.is_screen_locked(uid) is not False:
+                        self.record_history(uid, service, 'skipped_locked', matched)
+                        return {'match': True, 'typed': False, 'reason': 'screen_locked',
+                                **({'finger': matched} if matched else {})}
                 secret = secret_override if secret_override is not None else self.creds.load(uid)
                 self.vhid.type_secret(secret, press_enter=press_enter, clear_first=clear_first,
                                       uid=uid, layout_id=layout_id, caps=caps)
+                del secret
                 self.record_history(uid, service, 'match', matched)
                 return {'match': True, 'typed': True, **({'finger': matched} if matched else {})}
 

@@ -1,7 +1,8 @@
 """yogafp-askpass — Fingerprint-gated macOS Login Keychain helper for SSH_ASKPASS / SUDO_ASKPASS / CLI.
 
-Secrets live ONLY in your macOS Login Keychain (service: com.yogafp.vault), never in plaintext files.
-Retrieval requires a live fingerprint match verified by the root yogafpd daemon.
+Convenience CLI secrets live in your per-user macOS Login Keychain (service: com.yogafp.vault),
+separate from the root-only Lock Screen / Passwords Unlock Vault (/Library/Application Support/yoga-fp/creds).
+Retrieval through yogafp-askpass requires a live fingerprint match verified by the root yogafpd daemon.
 
 Usage:
   yogafp-askpass set <label>      Store a secret in your Login Keychain (prompted securely)
@@ -106,7 +107,7 @@ def main(argv=None):
         if not secret:
             sys.exit('empty secret; aborted')
         _kc_set(args[1], secret)
-        print('Saved %r in macOS Login Keychain (%s).' % (args[1], VAULT_SERVICE))
+        print('Saved %r in your user Login Keychain (%s; separate from root-only Unlock Vault).' % (args[1], VAULT_SERVICE))
         return 0
     if cmd == 'delete':
         if len(args) < 2:

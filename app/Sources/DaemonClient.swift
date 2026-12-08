@@ -186,6 +186,7 @@ final class DaemonCall {
             }
             return true
         }
+        data.resetBytes(in: 0..<data.count)
         guard wroteAll else { return ["ok": false, "error": "write failed"] }
 
         var pending = Data()

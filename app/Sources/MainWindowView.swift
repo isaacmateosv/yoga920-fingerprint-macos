@@ -8,8 +8,16 @@ struct MainWindowView: View {
     var body: some View {
         NavigationSplitView {
             List(SidebarSection.allCases, selection: $model.selectedSection) { section in
-                Label(section.rawValue, systemImage: section.symbol)
-                    .tag(section)
+                HStack {
+                    Label(section.rawValue, systemImage: section.symbol)
+                    Spacer()
+                    if sidebarNeedsAttention(section) {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 7, height: 7)
+                    }
+                }
+                .tag(section)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 195, ideal: 215, max: 250)
@@ -58,12 +66,29 @@ struct MainWindowView: View {
             OperationSheetView(model: model, sheet: sheet)
         }
     }
+
+    private func sidebarNeedsAttention(_ section: SidebarSection) -> Bool {
+        guard model.online else { return false }
+        switch section {
+        case .fingerprints: return !model.enrolled
+        case .integrations: return model.enrolled && (!model.vhidReady || !model.hasUnlockCred)
+        default: return false
+        }
+    }
 }
 
 // MARK: - Overview Pane
 
 struct OverviewPane: View {
     @ObservedObject var model: AppModel
+
+    private var needsOnboarding: Bool {
+        model.online && (!model.enrolled || !model.vhidReady || !model.hasUnlockCred)
+    }
+
+    private var seamlessReady: Bool {
+        model.enrolled && model.vhidReady && model.hasUnlockCred
+    }
 
     var body: some View {
         ScrollView {
@@ -97,6 +122,47 @@ struct OverviewPane: View {
                 .padding(18)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
 
+                if needsOnboarding {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("Getting Started", systemImage: "checklist")
+                                .font(.headline)
+                            Spacer()
+                            Text("Finish setup for seamless macOS unlock")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        OnboardingStepRow(
+                            done: model.enrolled,
+                            title: "1. Enroll a fingerprint",
+                            subtitle: "Guided 31-touch scan of your fingertip",
+                            actionTitle: "Enroll…"
+                        ) {
+                            model.selectedSection = .fingerprints
+                        }
+                        Divider()
+                        OnboardingStepRow(
+                            done: model.vhidReady,
+                            title: "2. Install Virtual Keyboard Driver",
+                            subtitle: "Lets fingerprint unlock Secure Input & Lock Screen",
+                            actionTitle: "Set Up…"
+                        ) {
+                            model.selectedSection = .integrations
+                        }
+                        Divider()
+                        OnboardingStepRow(
+                            done: model.hasUnlockCred,
+                            title: "3. Save Mac Account Password (Root Vault)",
+                            subtitle: "AES-256-GCM encrypted copy verified via OpenDirectory",
+                            actionTitle: "Set Up…"
+                        ) {
+                            model.selectedSection = .integrations
+                        }
+                    }
+                    .padding(16)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                }
+
                 // Embedded live sensor test pad
                 LiveTouchPad(model: model)
 
@@ -122,18 +188,61 @@ struct OverviewPane: View {
                 // Quick switches
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Quick Controls").font(.headline)
-                    QuickToggleRow(
-                        title: "Use Fingerprint for Terminal sudo",
-                        subtitle: model.sudoEnabled ? "Active via /etc/pam.d/sudo_local" : "Off — click to configure in Terminal",
-                        isOn: model.sudoEnabled,
-                        disabled: !model.enrolled || model.setupBusy
-                    ) {
-                        model.sudoInTerminal(model.sudoEnabled ? "disable-sudo" : "enable-sudo")
+
+                    if seamlessReady {
+                        Toggle(isOn: Binding(
+                            get: { model.lockScreen.enabled },
+                            set: { model.lockScreen.enabled = $0 }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("macOS Lock Screen").font(.body)
+                                Text("Unlock Lock Screen via Virtual HID (AppleKeyStore-safe)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                    } else {
+                        QuickToggleRow(
+                            title: "macOS Lock Screen",
+                            subtitle: "Requires enrolled finger, Virtual HID driver, and Root Vault",
+                            isOn: false,
+                            customLabel: "Set Up…",
+                            disabled: false
+                        ) {
+                            model.selectedSection = .integrations
+                        }
                     }
+
+                    Divider()
+
+                    if seamlessReady {
+                        Toggle(isOn: Binding(
+                            get: { model.secureAutoUnlock.enabled },
+                            set: { model.secureAutoUnlock.enabled = $0 }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Apple Passwords & System Prompts").font(.body)
+                                Text("Auto-unlock Passwords, Keychain Access & CoreAuthUI")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                    } else {
+                        QuickToggleRow(
+                            title: "Apple Passwords & System Prompts",
+                            subtitle: "Requires enrolled finger, Virtual HID driver, and Root Vault",
+                            isOn: false,
+                            customLabel: "Set Up…",
+                            disabled: false
+                        ) {
+                            model.selectedSection = .integrations
+                        }
+                    }
+
                     Divider()
                     QuickToggleRow(
-                        title: "Use Fingerprint for macOS Admin Dialogs",
-                        subtitle: model.adminEnabled ? "Active for installers, App Store, and System Settings" : "Off — runs a private self-check first",
+                        title: "macOS Admin Dialogs",
+                        subtitle: model.adminEnabled ? "Active for installers, App Store & System Settings" : "Off — runs a private self-check first",
                         isOn: model.adminEnabled,
                         disabled: !model.enrolled || model.setupBusy
                     ) {
@@ -141,29 +250,31 @@ struct OverviewPane: View {
                     }
                     Divider()
                     QuickToggleRow(
-                        title: "Unlock macOS Lock Screen with Fingerprint",
-                        subtitle: (model.vhidReady && model.hasUnlockCred)
-                            ? "Active via Virtual HID (keeps AppleKeyStore & Share Sheet unlocked)"
-                            : "Requires Virtual HID driver & Root Unlock Credential",
-                        isOn: model.lockScreen.enabled,
-                        disabled: !model.enrolled || !model.vhidReady || !model.hasUnlockCred
+                        title: "Terminal sudo",
+                        subtitle: model.sudoEnabled ? "Active via /etc/pam.d/sudo_local" : "Off — opens guided Terminal window",
+                        isOn: model.sudoEnabled,
+                        disabled: !model.enrolled || model.setupBusy
                     ) {
-                        model.lockScreen.enabled.toggle()
+                        model.sudoInTerminal(model.sudoEnabled ? "disable-sudo" : "enable-sudo")
                     }
                     Divider()
-                    QuickToggleRow(
-                        title: "Start YogaFP at Login",
-                        subtitle: "Keeps the live sudo authentication panel ready automatically",
-                        isOn: model.loginItemEnabled,
-                        disabled: model.setupBusy
-                    ) {
-                        model.toggleLoginItem()
+                    Toggle(isOn: Binding(
+                        get: { model.loginItemEnabled },
+                        set: { _ in model.toggleLoginItem() }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Start YogaFP at Login").font(.body)
+                            Text("Keeps Lock Screen, Passwords & sudo panels ready after reboot")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    .toggleStyle(.switch)
+                    .disabled(model.setupBusy)
                     Divider()
                     Toggle(isOn: $model.keepInMenuBar) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Keep Menu Bar Companion Running When Window Closes").font(.body)
-                            Text("Minimizes to the menu bar at ~0% CPU instead of quitting when you close this window")
+                            Text("Runs silently in the menu bar at ~0% CPU instead of quitting")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -181,23 +292,71 @@ struct OverviewPane: View {
     }
 }
 
+struct OnboardingStepRow: View {
+    let done: Bool
+    let title: String
+    let subtitle: String
+    let actionTitle: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(done ? Color.green : Color.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.medium))
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if done {
+                Text("Done")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.green)
+            } else {
+                Button(actionTitle, action: action)
+                    .controlSize(.small)
+            }
+        }
+    }
+}
+
 struct QuickToggleRow: View {
     let title: String
     let subtitle: String
     let isOn: Bool
+    var customLabel: String? = nil
     let disabled: Bool
     let action: () -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body)
+                HStack(spacing: 6) {
+                    Text(title).font(.body)
+                    if customLabel == nil {
+                        StatusBadgePill(text: isOn ? "Active" : "Off", color: isOn ? .green : .secondary)
+                    }
+                }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(isOn ? "Turn Off" : "Turn On", action: action)
+            Button(customLabel ?? (isOn ? "Disable" : "Enable…"), action: action)
                 .disabled(disabled)
         }
+    }
+}
+
+struct StatusBadgePill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
     }
 }
 
@@ -211,6 +370,13 @@ struct FingerprintsPane: View {
     @State private var renameDraft = ""
 
     private let columns = [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 14)]
+
+    private func isValidFingerName(_ s: String) -> Bool {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...32).contains(trimmed.count) else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.-")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
 
     var body: some View {
         ScrollView {
@@ -230,6 +396,19 @@ struct FingerprintsPane: View {
                         }
                         .disabled(!model.online)
                     }
+                }
+
+                if !model.enrolled {
+                    HStack(spacing: 12) {
+                        Image(systemName: "hand.point.up.left.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.accentColor)
+                        Text("Welcome to YogaFP — enroll your first finger below, then enable Lock Screen, Passwords, and sudo in Integrations & Security.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
@@ -281,19 +460,34 @@ struct FingerprintsPane: View {
 
                 // Inline prompt bar for naming a new finger
                 if showingNewFingerPrompt {
-                    HStack(spacing: 10) {
-                        Text("Finger Name:").font(.headline)
-                        TextField("e.g. Right index", text: $newFingerName)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 240)
-                        Button("Start Guided Enrollment") {
-                            let name = newFingerName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            showingNewFingerPrompt = false
-                            model.activeSheet = .enroll(fingerName: name.isEmpty ? suggestedFingerName() : name,
-                                                        isAdditional: model.enrolled)
+                    let cleanNew = newFingerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let newValid = cleanNew.isEmpty || isValidFingerName(cleanNew)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Text("Finger Name:").font(.headline)
+                            TextField("e.g. Right index", text: $newFingerName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(maxWidth: 240)
+                                .onSubmit {
+                                    guard newValid else { return }
+                                    showingNewFingerPrompt = false
+                                    model.activeSheet = .enroll(fingerName: cleanNew.isEmpty ? suggestedFingerName() : cleanNew,
+                                                                isAdditional: model.enrolled)
+                                }
+                            Button("Start Guided Enrollment") {
+                                showingNewFingerPrompt = false
+                                model.activeSheet = .enroll(fingerName: cleanNew.isEmpty ? suggestedFingerName() : cleanNew,
+                                                            isAdditional: model.enrolled)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!newValid)
+                            Button("Cancel") { showingNewFingerPrompt = false }
                         }
-                        .buttonStyle(.borderedProminent)
-                        Button("Cancel") { showingNewFingerPrompt = false }
+                        if !newValid {
+                            Text("Use 1–32 letters, numbers, spaces, . _ or -")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                     }
                     .padding(14)
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
@@ -301,21 +495,32 @@ struct FingerprintsPane: View {
 
                 // Inline prompt bar for renaming an existing finger
                 if let oldName = renamingFinger {
-                    HStack(spacing: 10) {
-                        Text("Rename \"\(oldName)\":").font(.headline)
-                        TextField("New name", text: $renameDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 220)
-                        Button("Confirm with Finger") {
-                            let target = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            renamingFinger = nil
-                            if !target.isEmpty && target != oldName {
-                                model.activeSheet = .rename(oldName: oldName, newName: target)
+                    let cleanRename = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let renameValid = isValidFingerName(cleanRename) && cleanRename != oldName
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Text("Rename \"\(oldName)\":").font(.headline)
+                            TextField("New name", text: $renameDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(maxWidth: 220)
+                                .onSubmit {
+                                    guard renameValid else { return }
+                                    renamingFinger = nil
+                                    model.activeSheet = .rename(oldName: oldName, newName: cleanRename)
+                                }
+                            Button("Confirm with Finger") {
+                                renamingFinger = nil
+                                model.activeSheet = .rename(oldName: oldName, newName: cleanRename)
                             }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!renameValid)
+                            Button("Cancel") { renamingFinger = nil }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || renameDraft == oldName)
-                        Button("Cancel") { renamingFinger = nil }
+                        if !cleanRename.isEmpty && !isValidFingerName(cleanRename) {
+                            Text("Use 1–32 letters, numbers, spaces, . _ or -")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                     }
                     .padding(14)
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
@@ -393,6 +598,7 @@ struct IntegrationsPane: View {
     @State private var draftMethod = "best"
     @State private var draftThreshold: Double = 12
     @State private var syncedConfig = false
+    @State private var showAdvancedSensitivity = false
 
     private let coveredRights = [
         "App Store", "Installers", "Admin Prompts", "App Helpers", "System Keychain",
@@ -404,11 +610,52 @@ struct IntegrationsPane: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Integrations & Security").font(.title2).bold()
 
-                // sudo card
+                // Section 1: Prerequisites for seamless unlock (Virtual HID + Root Unlock Vault)
+                SeamlessUnlockSetupCard(model: model)
+
+                // Section 2: Where Fingerprint Works
+                Text("Where Fingerprint Works")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+
+                // 1. macOS Lock Screen Unlock (AKS/Data Protection Safe via Virtual HID)
+                LockScreenCard(model: model, controller: model.lockScreen)
+
+                // 2. Apple Passwords & CoreAuthUI Auto-Unlock (Virtual HID)
+                PasswordsAutoUnlockCard(model: model, controller: model.secureAutoUnlock)
+
+                // 3. Admin dialogs card
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Label("macOS Admin Dialogs (AuthorizationPlugin)", systemImage: "checkmark.shield")
+                            .font(.headline)
+                        StatusBadgePill(text: model.adminEnabled ? "Active" : "Off",
+                                        color: model.adminEnabled ? .green : .secondary)
+                        Spacer()
+                        Button(model.adminEnabled ? "Disable" : "Test & Enable…") {
+                            if model.adminEnabled { model.disableAdminDialogs() } else { model.enableAdminDialogs() }
+                        }
+                        .disabled(!model.enrolled || model.setupBusy)
+                    }
+                    Text("Replaces only the authentication dialog while keeping Apple's authorization rules, timeouts, and password fallback. Covered prompts:")
+                        .font(.caption).foregroundStyle(.secondary)
+                    FlowBadgeRow(items: coveredRights)
+                    Text(model.hasUnlockCred
+                         ? "Mac Account Password is saved above — Users & Groups and Privacy & Security can also use fingerprint when synced."
+                         : "Users & Groups and Privacy & Security (FileVault) remain password-only unless you save your Mac password in the Root Vault above.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+
+                // 4. sudo card
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Label("Terminal sudo (PAM)", systemImage: "terminal")
                             .font(.headline)
+                        StatusBadgePill(text: model.sudoEnabled ? "Active" : "Off",
+                                        color: model.sudoEnabled ? .green : .secondary)
                         Spacer()
                         Button(model.sudoEnabled ? "Disable" : "Enable in Terminal…") {
                             model.sudoInTerminal(model.sudoEnabled ? "disable-sudo" : "enable-sudo")
@@ -421,38 +668,7 @@ struct IntegrationsPane: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // Admin dialogs card
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("macOS Admin Dialogs (AuthorizationPlugin)", systemImage: "checkmark.shield")
-                            .font(.headline)
-                        Spacer()
-                        Button(model.adminEnabled ? "Disable" : "Test & Enable…") {
-                            if model.adminEnabled { model.disableAdminDialogs() } else { model.enableAdminDialogs() }
-                        }
-                        .disabled(!model.enrolled || model.setupBusy)
-                    }
-                    Text("Replaces only the authentication dialog while keeping Apple's authorization rules, timeouts, and password fallback. Covered prompts:")
-                        .font(.caption).foregroundStyle(.secondary)
-                    FlowBadgeRow(items: coveredRights)
-                    Text(model.hasUnlockCred
-                         ? "Root Unlock Credential is saved — Users & Groups and Privacy & Security can also use fingerprint when synced."
-                         : "Users & Groups and Privacy & Security (FileVault) remain password-only unless you save your account password in the Root Unlock Vault below.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-
-                // Opt-in Root Unlock Credential Vault
-                UnlockVaultCard(model: model)
-
-                // macOS Lock Screen Unlock (AKS/Data Protection Safe via Virtual HID)
-                LockScreenCard(model: model, controller: model.lockScreen)
-
-                // Apple Passwords & CoreAuthUI Auto-Unlock (Virtual HID)
-                PasswordsAutoUnlockCard(model: model, controller: model.secureAutoUnlock)
-
-                // On-demand Spotlight-style Touch Fill pill
+                // 5. On-demand Spotlight-style Touch Fill pill
                 TouchFillCard(
                     touchFill: model.touchFill,
                     enrolled: model.enrolled,
@@ -461,36 +677,42 @@ struct IntegrationsPane: View {
                     vhidReady: model.vhidReady
                 )
 
-                // Recognition Sensitivity card
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Recognition Sensitivity", systemImage: "slider.horizontal.3")
-                        .font(.headline)
-                    Picker("Matching Method", selection: $draftMethod) {
-                        Text("Per-touch (best)").tag("best")
-                        Text("Assembled map (mosaic)").tag("mosaic")
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: draftMethod) { _, newVal in
-                        let floor = Double(model.thresholdMin[newVal] ?? 12)
-                        if draftThreshold < floor { draftThreshold = floor }
-                    }
+                // Section 3: Advanced & Security
+                Text("Advanced & Security")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
 
-                    let floorVal = Double(model.thresholdMin[draftMethod] ?? 12)
-                    HStack {
-                        Text("Threshold: \(Int(draftThreshold)) inliers")
-                            .font(.subheadline)
-                            .monospacedDigit()
-                        Slider(value: $draftThreshold, in: floorVal...30, step: 1)
-                    }
-                    HStack {
-                        Text("Lower is faster to accept (safe floor: \(Int(floorVal))); higher is stricter.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Apply Setting…") {
-                            model.applyMatchingConfig(newMethod: draftMethod, newThreshold: Int(draftThreshold))
+                DisclosureGroup("Recognition Sensitivity (Advanced)", isExpanded: $showAdvancedSensitivity) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Picker("Matching Method", selection: $draftMethod) {
+                            Text("Per-touch (best)").tag("best")
+                            Text("Assembled map (mosaic)").tag("mosaic")
                         }
-                        .disabled(model.setupBusy || (draftMethod == model.method && Int(draftThreshold) == model.threshold))
+                        .pickerStyle(.segmented)
+                        .onChange(of: draftMethod) { _, newVal in
+                            let floor = Double(model.thresholdMin[newVal] ?? 12)
+                            if draftThreshold < floor { draftThreshold = floor }
+                        }
+
+                        let floorVal = Double(model.thresholdMin[draftMethod] ?? 12)
+                        HStack {
+                            Text("Threshold: \(Int(draftThreshold)) inliers")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                            Slider(value: $draftThreshold, in: floorVal...30, step: 1)
+                        }
+                        HStack {
+                            Text("Lower is faster to accept (safe floor: \(Int(floorVal))); higher is stricter.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Apply Setting…") {
+                                model.applyMatchingConfig(newMethod: draftMethod, newThreshold: Int(draftThreshold))
+                            }
+                            .disabled(model.setupBusy || (draftMethod == model.method && Int(draftThreshold) == model.threshold))
+                        }
                     }
+                    .padding(.top, 8)
                 }
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
@@ -498,12 +720,14 @@ struct IntegrationsPane: View {
                 .onChange(of: model.method) { _, _ in syncDraft() }
                 .onChange(of: model.threshold) { _, _ in syncDraft() }
 
-                // Honest macOS platform boundaries & privacy
+                // Security & Privacy Architecture card
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Privacy & macOS Security Boundaries", systemImage: "hand.raised")
+                    Label("Security & Privacy Architecture", systemImage: "lock.shield")
                         .font(.headline)
-                    Text("• Biometric feature points are encrypted with AES-256-GCM (System Keychain key) in a root-only folder; raw images never touch disk.")
-                    Text("• Full SIP stays enabled: Apple Passwords & Secure Input prompts use an Apple-notarized DriverKit virtual keyboard driven strictly by root after a live fingerprint match.")
+                    Text("• Hardened Runtime & kernel csops check (`runtime,restrict` + root-only executable verification) guard unlock requests against DYLD or process tampering.")
+                    Text("• Frontmost Apple Target verification confirms an Apple-signed prompt (`Passwords`, `CoreAuthUI`, `Keychain Access`, `SecurityAgent`) holds Secure Input on an unlocked screen before releasing keystrokes.")
+                    Text("• Mac login credential is AES-256-GCM encrypted in a root-only vault (key in System Keychain); standard admin dialogs never decrypt it unless `Users & Groups` or `Privacy & Security` asks.")
+                    Text("• Full SIP & AppleKeyStore / Data Protection stay 100% intact: `/etc/pam.d/screensaver*` is never touched, and raw fingerprint images never leave RAM.")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -525,158 +749,103 @@ struct IntegrationsPane: View {
     }
 }
 
-struct LockScreenCard: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var controller: LockScreenController
-
-    private var badge: (text: String, color: Color) {
-        if !controller.enabled { return ("Off", .secondary) }
-        if model.vhidReady && model.hasUnlockCred && model.enrolled { return ("AKS Safe · Ready", .green) }
-        return ("Setup Needed", .orange)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label("macOS Lock Screen", systemImage: "lock.display")
-                    .font(.headline)
-                Text(badge.text)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(badge.color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(badge.color.opacity(0.14), in: Capsule())
-                Spacer()
-                Toggle("Enable Lock Screen Unlock", isOn: $controller.enabled)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-            }
-
-            Text("Rest or tap your finger on the Lock Screen to unlock seamlessly (~0.35s) via DriverKit Virtual HID — leaves /etc/pam.d/screensaver* untouched so AppleKeyStore, Data Protection, Share Sheet, Siri, and AirDrop stay 100% unlocked.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Toggle("Clear stray characters before typing password (⌘A + Backspace)", isOn: $controller.clearFieldBeforeTyping)
-                .font(.subheadline)
-                .toggleStyle(.checkbox)
-
-            if !model.vhidReady || !model.hasUnlockCred {
-                Text("Requires Virtual HID driver active and Root Unlock Credential saved above.")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            }
-        }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct PasswordsAutoUnlockCard: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var controller: SecureAutoUnlockController
-
-    private var statusBadge: (text: String, color: Color) {
-        if model.vhidReady && model.hasUnlockCred { return ("Ready", .green) }
-        if !model.vhidInstalled { return ("Driver Needed", .orange) }
-        if !model.vhidReady {
-            return (model.vhidReason == "driver_not_approved" ? "Approve Extension" : "Not Ready", .orange)
-        }
-        return ("Save Password", .orange)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label("Apple Passwords & Secure Prompts", systemImage: "key.fill")
-                    .font(.headline)
-                Text(statusBadge.text)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(statusBadge.color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(statusBadge.color.opacity(0.14), in: Capsule())
-                Spacer()
-                Toggle("Auto-Unlock Passwords", isOn: $controller.enabled)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-            }
-
-            Text("Hands-free fingerprint unlock for Apple Passwords, Keychain Access, and system authentication prompts via DriverKit Virtual HID (works inside Secure Event Input with zero idle CPU).")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                if !model.vhidInstalled || !model.vhidReady {
-                    Button(model.vhidInstalled ? "Re-run Virtual HID Setup…" : "Install Virtual HID Driver…") {
-                        model.enableVirtualHID()
-                    }
-                    .disabled(model.setupBusy)
-                    if model.vhidReason == "driver_not_approved" {
-                        Button("Open Driver Extensions…") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                    }
-                }
-                Button("Refresh") { model.refresh(checkIntegrations: true) }
-                    .controlSize(.small)
-                Spacer()
-                Text(model.vhidReady ? "Virtual HID active" : "Status: \(model.vhidReason)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct UnlockVaultCard: View {
+struct SeamlessUnlockSetupCard: View {
     @ObservedObject var model: AppModel
     @State private var showingSheet = false
     @State private var draftPassword = ""
     @State private var busy = false
     @State private var errorMsg: String? = nil
 
+    private var allReady: Bool {
+        model.vhidReady && model.hasUnlockCred
+    }
+
+    private var driverBadge: (text: String, color: Color) {
+        if model.vhidReady { return ("Active", .green) }
+        if !model.vhidInstalled { return ("Install Needed", .orange) }
+        if model.vhidReason == "driver_not_approved" { return ("Approve Extension", .orange) }
+        return ("Not Ready", .orange)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Label("Root Unlock Credential", systemImage: "key.shield")
+                Label("Seamless Unlock Setup", systemImage: "key.shield")
                     .font(.headline)
-                Text(model.hasUnlockCred ? "Saved" : "Not Set")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(model.hasUnlockCred ? .green : .secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background((model.hasUnlockCred ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+                StatusBadgePill(text: allReady ? "Seamless Unlock Ready" : "Setup Needed",
+                                color: allReady ? .green : .orange)
                 Spacer()
-                if model.hasUnlockCred && model.adminEnabled {
-                    Button("Sync Admin Panes") {
-                        model.syncAdminPanes()
-                    }
+                Button("Refresh") { model.refresh(checkIntegrations: true) }
                     .controlSize(.small)
-                    .disabled(model.setupBusy)
-                }
             }
 
-            Text("Opt-in root-only AES-256-GCM encrypted copy of your macOS login password (key in System Keychain, verified via OpenDirectory). Unlocks password-extracting System Settings panes and prepares seamless Lock Screen / Passwords integration.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Divider()
 
-            HStack(spacing: 8) {
-                Button(model.hasUnlockCred ? "Update Password…" : "Save Mac Password…") {
-                    draftPassword = ""
-                    errorMsg = nil
-                    showingSheet = true
-                }
-                .disabled(!model.online)
-                if model.hasUnlockCred {
-                    Button("Clear", role: .destructive) {
-                        model.clearUnlockCred()
+            // Step 1: Virtual Keyboard Driver
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("1. Virtual Keyboard Driver")
+                        .font(.subheadline.weight(.semibold))
+                    StatusBadgePill(text: driverBadge.text, color: driverBadge.color)
+                    Spacer()
+                    if !model.vhidInstalled || !model.vhidReady {
+                        Button(model.vhidInstalled ? "Re-run Setup…" : "Install Driver…") {
+                            model.enableVirtualHID()
+                        }
+                        .controlSize(.small)
+                        .disabled(model.setupBusy)
+                        if model.vhidReason == "driver_not_approved" {
+                            Button("Open Driver Extensions…") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
                     }
-                    .disabled(!model.online)
                 }
+                Text(model.vhidReady
+                     ? "Karabiner DriverKit Virtual HID is active (protocol v7) for Secure Input & Lock Screen."
+                     : "Installs the Apple-notarized DriverKit virtual keyboard driver required for Lock Screen & Apple Passwords.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            // Step 2: Mac Account Password (Root Vault)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("2. Mac Account Password (Root Vault)")
+                        .font(.subheadline.weight(.semibold))
+                    StatusBadgePill(text: model.hasUnlockCred ? "Saved" : "Not Set",
+                                    color: model.hasUnlockCred ? .green : .orange)
+                    Spacer()
+                    if model.hasUnlockCred && model.adminEnabled {
+                        Button("Sync System Settings Panes") {
+                            model.syncAdminPanes()
+                        }
+                        .controlSize(.small)
+                        .disabled(model.setupBusy)
+                    }
+                    Button(model.hasUnlockCred ? "Update Password…" : "Save Password…") {
+                        draftPassword = ""
+                        errorMsg = nil
+                        showingSheet = true
+                    }
+                    .controlSize(.small)
+                    .disabled(!model.online)
+                    if model.hasUnlockCred {
+                        Button("Clear", role: .destructive) {
+                            model.clearUnlockCred()
+                        }
+                        .controlSize(.small)
+                        .disabled(!model.online)
+                    }
+                }
+                Text("Verified against OpenDirectory and encrypted in a root-only AES-256-GCM vault (/Library/Application Support/yoga-fp/creds) with its key in System Keychain.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(16)
@@ -685,7 +854,7 @@ struct UnlockVaultCard: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Save macOS Login Password")
                     .font(.title3.bold())
-                Text("Verified locally against OpenDirectory and encrypted by root (`yogafpd`) in `/Library/Application Support/yoga-fp/creds`. Only released after a live fingerprint match.")
+                Text("Verified locally against OpenDirectory and encrypted by root (`yogafpd`) in `/Library/Application Support/yoga-fp/creds`. Only released after a live fingerprint match and security target check.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 SecureField("macOS Account Password", text: $draftPassword)
@@ -731,6 +900,84 @@ struct UnlockVaultCard: View {
     }
 }
 
+struct LockScreenCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var controller: LockScreenController
+
+    private var badge: (text: String, color: Color) {
+        if !controller.enabled { return ("Off", .secondary) }
+        if model.vhidReady && model.hasUnlockCred && model.enrolled { return ("AKS Safe · Ready", .green) }
+        return ("Setup Needed", .orange)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("macOS Lock Screen", systemImage: "lock.display")
+                    .font(.headline)
+                StatusBadgePill(text: badge.text, color: badge.color)
+                Spacer()
+                Toggle("Enable Lock Screen Unlock", isOn: $controller.enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            Text("Rest or tap your finger on the Lock Screen (`⌃⌘Q` or sleep wake) to unlock seamlessly without modifying `/etc/pam.d/screensaver*` — keeps AppleKeyStore, Data Protection, Share Sheet, Siri, and AirDrop 100% unlocked.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Toggle("Clear stray characters before typing password (⌘A + Backspace)", isOn: $controller.clearFieldBeforeTyping)
+                .font(.subheadline)
+                .toggleStyle(.checkbox)
+
+            if !model.vhidReady || !model.hasUnlockCred {
+                Text("Complete Steps 1 & 2 in Seamless Unlock Setup above to activate Lock Screen unlock.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct PasswordsAutoUnlockCard: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var controller: SecureAutoUnlockController
+
+    private var statusBadge: (text: String, color: Color) {
+        if !controller.enabled { return ("Off", .secondary) }
+        if model.vhidReady && model.hasUnlockCred && model.enrolled { return ("Ready", .green) }
+        return ("Setup Needed", .orange)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Apple Passwords & Secure Prompts", systemImage: "key.fill")
+                    .font(.headline)
+                StatusBadgePill(text: statusBadge.text, color: statusBadge.color)
+                Spacer()
+                Toggle("Auto-Unlock Passwords", isOn: $controller.enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            Text("Hands-free fingerprint unlock whenever Apple Passwords, Keychain Access, or a system `CoreAuthUI` prompt is frontmost and waiting in Secure Event Input (zero idle CPU, layout-aware typing).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if !model.vhidReady || !model.hasUnlockCred {
+                Text("Complete Steps 1 & 2 in Seamless Unlock Setup above to activate Passwords auto-unlock.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 struct TouchFillCard: View {
     @ObservedObject var touchFill: TouchFillController
     let enrolled: Bool
@@ -739,7 +986,7 @@ struct TouchFillCard: View {
     let vhidReady: Bool
 
     @State private var showingPasswordSheet = false
-    @State private var draftLabel = "Mac Login"
+    @State private var draftLabel = "Work VPN"
     @State private var draftPassword = ""
     @State private var saveError = false
 
@@ -761,7 +1008,7 @@ struct TouchFillCard: View {
                     .disabled(!touchFill.hasSavedPassword || !enrolled)
             }
 
-            Text("Press \(touchFill.shortcut.label) in any browser, VPN, Electron, or standard app password field to open a Spotlight-style pill, touch the sensor, and auto-paste — zero background polling. With multiple entries, press ↑/↓ or Tab to switch while armed.")
+            Text("Press \(touchFill.shortcut.label) in any browser, VPN, Electron, or app password field to open a Spotlight-style pill, touch the sensor, and fill — zero background polling. Uses your user Login Keychain (separate from your Mac account password in the Root Vault above). Press ↑/↓ or Tab while armed to switch entries.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -801,7 +1048,7 @@ struct TouchFillCard: View {
 
             HStack(spacing: 8) {
                 Button(touchFill.hasSavedPassword ? "Add / Update Entry…" : "Save Password…") {
-                    draftLabel = touchFill.hasSavedPassword ? "" : "Mac Login"
+                    draftLabel = touchFill.hasSavedPassword ? "" : "Work VPN"
                     draftPassword = ""
                     saveError = false
                     showingPasswordSheet = true
@@ -969,9 +1216,13 @@ struct ActivityPane: View {
                     HealthRow(label: "Root Unlock Vault", ok: model.hasUnlockCred, detail: model.hasUnlockCred ? "Saved (OD-verified)" : "Not set")
                     HealthRow(label: "Virtual HID Driver", ok: model.vhidReady, detail: model.vhidReady ? "Active (protocol v7)" : model.vhidReason)
                     HealthRow(label: "Passwords Auto-Unlock", ok: model.secureAutoUnlock.enabled && model.vhidReady && model.hasUnlockCred,
-                              detail: model.secureAutoUnlock.enabled ? "Enabled" : "Disabled")
+                              detail: !model.secureAutoUnlock.enabled ? "Off" : ((model.vhidReady && model.hasUnlockCred) ? "Active" : "Setup needed"))
                     HealthRow(label: "Lock Screen Unlock", ok: model.lockScreen.enabled && model.vhidReady && model.hasUnlockCred,
-                              detail: model.lockScreen.enabled ? "Enabled (AKS-safe)" : "Disabled")
+                              detail: !model.lockScreen.enabled ? "Off" : ((model.vhidReady && model.hasUnlockCred) ? "Active (AKS-safe)" : "Setup needed"))
+                    HealthRow(label: "Active Keyboard Layout", ok: true,
+                              detail: KeyboardLayoutInfo.current().layoutId ?? "System Default")
+                    HealthRow(label: "Security Hardening", ok: true,
+                              detail: "Hardened Runtime · Apple Target Guard")
                 }
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))

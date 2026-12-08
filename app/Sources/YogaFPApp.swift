@@ -96,11 +96,19 @@ struct CompanionMenuView: View {
 
     var body: some View {
         Text("YogaFP · \(model.statusLine)")
-        Text("sudo: \(model.sudoEnabled ? "on" : "off") · admin: \(model.adminEnabled ? "on" : "off") · fingers: \(model.fingers.count)/\(model.maxFingers)")
+        Text("lock: \((model.lockScreen.enabled && model.vhidReady && model.hasUnlockCred) ? "ready" : "off") · passwords: \((model.secureAutoUnlock.enabled && model.vhidReady && model.hasUnlockCred) ? "ready" : "off") · sudo: \(model.sudoEnabled ? "on" : "off") · admin: \(model.adminEnabled ? "on" : "off") · fingers: \(model.fingers.count)/\(model.maxFingers)")
         Divider()
         Button("Open YogaFP…") {
             MainWindowController.shared.open(model: model)
         }
+        Button(model.lockScreen.enabled ? "Disable Lock Screen Unlock" : "Enable Lock Screen Unlock") {
+            model.lockScreen.enabled.toggle()
+        }
+        .disabled(!model.enrolled || !model.vhidReady || !model.hasUnlockCred)
+        Button(model.secureAutoUnlock.enabled ? "Disable Passwords Auto-Unlock" : "Enable Passwords Auto-Unlock") {
+            model.secureAutoUnlock.enabled.toggle()
+        }
+        .disabled(!model.enrolled || !model.vhidReady || !model.hasUnlockCred)
         Button("Touch Fill (\(touchFill.shortcut.label))") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                 touchFill.trigger()

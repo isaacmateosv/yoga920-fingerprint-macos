@@ -55,8 +55,8 @@ final class SecureAutoUnlockController: ObservableObject {
         })
         observers.append(nc.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                // Keep monitoring if switching between watched apps; evaluated on next activate.
                 self?.stopWatchTimer()
+                self?.cancel(markDismissed: false)
             }
         })
         observers.append(nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in

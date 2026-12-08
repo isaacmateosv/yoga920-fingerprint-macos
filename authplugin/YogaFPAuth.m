@@ -584,19 +584,22 @@ static void set_identity(Mech *m, NSString *user, struct passwd *p) {
 static void invoke_grant(Mech *m) {
     NSString *method = ctx_string(m, CTX_METHOD);
     NSString *user = ctx_string(m, kAuthorizationEnvironmentUsername);
+    NSString *rightName = hint_string(m, "authorize-right");
+    BOOL needsCred = [rightName isEqualToString:@"system.preferences.accounts"] ||
+                     [rightName isEqualToString:@"system.preferences.security"];
     struct passwd *p = user.length ? getpwnam(user.UTF8String) : NULL;
     BOOL ok = NO;
     NSString *fpPass = nil;
     if (p && user_is_admin(p->pw_uid)) {
         if ([method isEqualToString:@"fingerprint"]) {
             NSString *nonce = ctx_string(m, CTX_NONCE);
-            NSDictionary *r = nonce.length ? daemon_call_once(@{@"op": @"consume_match", @"nonce": nonce, @"uid": @(p->pw_uid), @"include_cred": @YES}, 5) : nil;
+            NSDictionary *r = nonce.length ? daemon_call_once(@{@"op": @"consume_match", @"nonce": nonce, @"uid": @(p->pw_uid), @"include_cred": @(needsCred)}, 5) : nil;
             ok = [r[@"ok"] boolValue] && [r[@"valid"] boolValue];
-            if (ok && [r[@"password"] isKindOfClass:[NSString class]]) {
+            if (needsCred && ok && [r[@"password"] isKindOfClass:[NSString class]]) {
                 NSString *cand = r[@"password"];
                 if (cand.length) fpPass = cand;
             }
-            logline(@"grant: fingerprint for %@ -> %@", user, ok ? @"accepted (daemon confirmed the match)" : @"rejected");
+            logline(@"grant: fingerprint for %@ (right=%@ cred=%d) -> %@", user, rightName ?: @"(unknown)", needsCred ? 1 : 0, ok ? @"accepted (daemon confirmed the match)" : @"rejected");
         } else if ([method isEqualToString:@"password"]) {
             NSString *pw = ctx_string(m, CTX_PASS);
             ok = pw.length && od_password_ok(user, pw);

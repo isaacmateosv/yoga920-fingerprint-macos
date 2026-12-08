@@ -202,7 +202,7 @@ cmd_install() {
     cp "$build/authtest" "$PREFIX.new/YogaFP Self-Check"
     cp "$build/yogafp-odcheck" "$PREFIX.new/yogafp-odcheck"
     rm -rf "$build"
-    build="$(mktemp -d)"; cp "$HERE/vhid/"*.c "$HERE/vhid/Makefile" "$build/"
+    build="$(mktemp -d)"; cp "$HERE/vhid/"*.c "$HERE/vhid/"*.m "$HERE/vhid/Makefile" "$build/"
     make -s -C "$build" >/dev/null || die "building the Virtual HID helper failed"
     cp "$build/yogafp-vhid" "$PREFIX.new/yogafp-vhid"
     rm -rf "$build"

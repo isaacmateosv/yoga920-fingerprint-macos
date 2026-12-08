@@ -300,3 +300,6 @@ class VirtualHID:
 
     def is_secure_input(self, uid=None):
         return self._session_flag('--is-secure-input', uid=uid)
+
+    def is_verified_secure_target(self, uid=None):
+        return self._session_flag('--verify-secure-target', uid=uid)

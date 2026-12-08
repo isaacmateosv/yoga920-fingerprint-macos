@@ -31,7 +31,7 @@ cp "$ROOT/pam/"*.c "$ROOT/pam/Makefile" "$B/" && make -s -C "$B" >/dev/null
 cp "$B/pam_yogafp.so" "$B/pamcheck" "$PB/"; rm -rf "$B"; mkdir -p "$B"
 cp "$ROOT/authplugin/"*.m "$ROOT/authplugin/"*.c "$ROOT/authplugin/Info.plist" "$ROOT/authplugin/Makefile" "$B/" && make -s -C "$B" >/dev/null
 ditto "$B/YogaFPAuth.bundle" "$PB/YogaFPAuth.bundle"; cp "$B/authtest" "$PB/authtest"; cp "$B/yogafp-odcheck" "$PB/yogafp-odcheck"; rm -rf "$B"; mkdir -p "$B"
-cp "$ROOT/vhid/"*.c "$ROOT/vhid/Makefile" "$B/" && make -s -C "$B" >/dev/null
+cp "$ROOT/vhid/"*.c "$ROOT/vhid/"*.m "$ROOT/vhid/Makefile" "$B/" && make -s -C "$B" >/dev/null
 cp "$B/yogafp-vhid" "$PB/yogafp-vhid"; rm -rf "$B"; mkdir -p "$B"
 cp -R "$ROOT/app/Sources" "$ROOT/app/build.sh" "$ROOT/app/make_icon.swift" "$B/" && bash "$B/build.sh" >/dev/null
 ditto "$B/build/YogaFP.app" "$PB/YogaFP.app"; rm -rf "$B"

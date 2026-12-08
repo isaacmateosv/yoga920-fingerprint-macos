@@ -632,6 +632,7 @@ final class AppModel: ObservableObject {
     }
 
     func sudoInTerminal(_ action: String) {
+        guard ["enable-sudo", "disable-sudo", "enable-vhid"].contains(action) else { return }
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("YogaFP")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let f = dir.appendingPathComponent("\(action).command")
@@ -776,6 +777,8 @@ final class AppModel: ObservableObject {
         Passwords Auto-Unlock: \(secureAutoUnlock.enabled ? "enabled" : "disabled")
         Lock Screen Unlock: \(lockScreen.enabled ? "enabled" : "disabled")
         Touch Fill: \(touchFill.enabled ? "enabled" : "disabled") (entries: \(touchFill.entries.count), accessibility: \(touchFill.accessibilityGranted))
+        Keyboard Layout: \(KeyboardLayoutInfo.current().layoutId ?? "System Default")
+        Security Guards: Hardened Runtime + Apple Target Verification
         Login Item: \(loginItemEnabled ? "enabled" : "disabled")
         """
         NSPasteboard.general.clearContents()
@@ -784,7 +787,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.5" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.0" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }
