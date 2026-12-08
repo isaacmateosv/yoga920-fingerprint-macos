@@ -4,7 +4,8 @@
  * Usage:
  *   yogafp-vhid --check [--socket PATH]
  *   yogafp-vhid --serve [--socket PATH]
- *   yogafp-vhid --type [--enter] [--clear-first] [--dry-run] [--caps=0|1] [--socket PATH]
+ *   yogafp-vhid --type [--enter] [--clear-first] [--dry-run] [--caps=0|1] [--layout ID] [--kbd-type N] [--socket PATH]
+ *   yogafp-vhid --layout-info
  *   yogafp-vhid --is-locked
  *   yogafp-vhid --is-secure-input
  *
@@ -55,13 +56,16 @@ enum {
 };
 
 enum {
+    MOD_LEFT_CTRL  = 1 << 0,
     MOD_LEFT_SHIFT = 1 << 1,
+    MOD_LEFT_OPT   = 1 << 2,
     MOD_LEFT_CMD   = 1 << 3,
 };
 
 #define HID_KEY_A         0x04
 #define HID_KEY_RETURN    0x28
 #define HID_KEY_BACKSPACE 0x2a
+#define HID_KEY_CAPSLOCK  0x39
 
 typedef struct __attribute__((packed)) {
     uint64_t vendor_id;
@@ -89,7 +93,7 @@ typedef struct {
 } key_ev_t;
 
 #define MAX_SECRET_LEN 1024
-#define MAX_KEY_SEQ    1040
+#define MAX_KEY_SEQ    2060
 
 static void sleep_ms(int ms) {
     struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L };
@@ -346,8 +350,225 @@ static int cmd_is_secure_input(void) {
     return IsSecureEventInputEnabled() ? 0 : 1;
 }
 
+typedef struct {
+    uint16_t vk;
+    uint16_t hid;
+} vk_hid_t;
+
+static const vk_hid_t VK_HID_MAP[] = {
+    { 0x00, 0x04 }, { 0x01, 0x16 }, { 0x02, 0x07 }, { 0x03, 0x09 }, { 0x04, 0x0b },
+    { 0x05, 0x0a }, { 0x06, 0x1d }, { 0x07, 0x1b }, { 0x08, 0x06 }, { 0x09, 0x19 },
+    { 0x0a, 0x64 }, { 0x0b, 0x05 }, { 0x0c, 0x14 }, { 0x0d, 0x1a }, { 0x0e, 0x08 },
+    { 0x0f, 0x15 }, { 0x10, 0x1c }, { 0x11, 0x17 }, { 0x12, 0x1e }, { 0x13, 0x1f },
+    { 0x14, 0x20 }, { 0x15, 0x21 }, { 0x16, 0x23 }, { 0x17, 0x22 }, { 0x18, 0x2e },
+    { 0x19, 0x26 }, { 0x1a, 0x24 }, { 0x1b, 0x2d }, { 0x1c, 0x25 }, { 0x1d, 0x27 },
+    { 0x1e, 0x30 }, { 0x1f, 0x12 }, { 0x20, 0x18 }, { 0x21, 0x2f }, { 0x22, 0x0c },
+    { 0x23, 0x13 }, { 0x25, 0x0f }, { 0x26, 0x0d }, { 0x27, 0x34 }, { 0x28, 0x0e },
+    { 0x29, 0x33 }, { 0x2a, 0x31 }, { 0x2b, 0x36 }, { 0x2c, 0x38 }, { 0x2d, 0x11 },
+    { 0x2e, 0x10 }, { 0x2f, 0x37 }, { 0x31, 0x2c }, { 0x32, 0x35 },
+};
+
+static uint16_t vk_to_hid(uint16_t vk, uint32_t kbd_type, size_t idx) {
+    if (kbd_type == 41) {
+        if (vk == 0x32) return 0x64;
+        if (vk == 0x0a) return 0x35;
+    }
+    return VK_HID_MAP[idx].hid;
+}
+
+static const UCKeyboardLayout *extract_uchr(TISInputSourceRef src, CFDataRef *data_out) {
+    if (!src) return NULL;
+    CFDataRef data = (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData);
+    if (!data || CFGetTypeID(data) != CFDataGetTypeID()) return NULL;
+    CFRetain(data);
+    *data_out = data;
+    return (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+}
+
+static const UCKeyboardLayout *load_uchr_for_layout(const char *layout_id, CFDataRef *data_out) {
+    *data_out = NULL;
+    if (!layout_id || !layout_id[0] || strcmp(layout_id, "-") == 0) return NULL;
+    CFStringRef target = CFStringCreateWithCString(kCFAllocatorDefault, layout_id, kCFStringEncodingUTF8);
+    if (!target) return NULL;
+
+    const void *keys1[1] = { kTISPropertyInputSourceID };
+    const void *vals1[1] = { target };
+    CFDictionaryRef filt1 = CFDictionaryCreate(kCFAllocatorDefault, keys1, vals1, 1,
+                                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    const UCKeyboardLayout *uchr = NULL;
+    if (filt1) {
+        CFArrayRef list = TISCreateInputSourceList(filt1, true);
+        CFRelease(filt1);
+        if (list) {
+            CFIndex n = CFArrayGetCount(list);
+            for (CFIndex i = 0; i < n && !uchr; i++) {
+                TISInputSourceRef src = (TISInputSourceRef)CFArrayGetValueAtIndex(list, i);
+                uchr = extract_uchr(src, data_out);
+            }
+            CFRelease(list);
+        }
+    }
+
+    if (!uchr) {
+        const void *keys2[1] = { kTISPropertyInputSourceCategory };
+        const void *vals2[1] = { kTISCategoryKeyboardInputSource };
+        CFDictionaryRef filt2 = CFDictionaryCreate(kCFAllocatorDefault, keys2, vals2, 1,
+                                                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        if (filt2) {
+            CFArrayRef list = TISCreateInputSourceList(filt2, true);
+            CFRelease(filt2);
+            if (list) {
+                CFIndex n = CFArrayGetCount(list);
+                for (CFIndex i = 0; i < n && !uchr; i++) {
+                    TISInputSourceRef src = (TISInputSourceRef)CFArrayGetValueAtIndex(list, i);
+                    CFStringRef sid = (CFStringRef)TISGetInputSourceProperty(src, kTISPropertyInputSourceID);
+                    CFStringRef lname = (CFStringRef)TISGetInputSourceProperty(src, kTISPropertyLocalizedName);
+                    int match = (sid && CFStringCompare(sid, target, kCFCompareCaseInsensitive) == kCFCompareEqualTo) ||
+                                (lname && CFStringCompare(lname, target, kCFCompareCaseInsensitive) == kCFCompareEqualTo);
+                    if (match) uchr = extract_uchr(src, data_out);
+                }
+                CFRelease(list);
+            }
+        }
+    }
+    CFRelease(target);
+    return uchr;
+}
+
+static int utf8_to_unichars(const char *s, size_t len, UniChar *out, size_t cap, size_t *out_n) {
+    size_t i = 0, n = 0;
+    const unsigned char *u = (const unsigned char *)s;
+    while (i < len) {
+        uint32_t cp = 0;
+        unsigned char b0 = u[i];
+        if (b0 < 0x80) {
+            if (b0 < 0x20 || b0 == 0x7f) return -1;
+            cp = b0;
+            i += 1;
+        } else if ((b0 & 0xe0) == 0xc0) {
+            if (i + 1 >= len) return -1;
+            unsigned char b1 = u[i + 1];
+            if ((b1 & 0xc0) != 0x80) return -1;
+            cp = ((uint32_t)(b0 & 0x1f) << 6) | (uint32_t)(b1 & 0x3f);
+            if (cp < 0x80) return -1;
+            i += 2;
+        } else if ((b0 & 0xf0) == 0xe0) {
+            if (i + 2 >= len) return -1;
+            unsigned char b1 = u[i + 1], b2 = u[i + 2];
+            if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) return -1;
+            cp = ((uint32_t)(b0 & 0x0f) << 12) | ((uint32_t)(b1 & 0x3f) << 6) | (uint32_t)(b2 & 0x3f);
+            if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) return -1;
+            i += 3;
+        } else {
+            return -1;
+        }
+        if (n >= cap) return -1;
+        out[n++] = (UniChar)cp;
+    }
+    *out_n = n;
+    return 0;
+}
+
+static int lookup_unichar_in_uchr(const UCKeyboardLayout *uchr, uint32_t kbd_type,
+                                  UniChar target, key_ev_t out_keys[2], size_t *out_n) {
+    static const struct { uint8_t hid_mod; uint32_t carbon_mod; } combos[4] = {
+        { 0,                             0 },
+        { MOD_LEFT_SHIFT,                shiftKey },
+        { MOD_LEFT_OPT,                  optionKey },
+        { MOD_LEFT_SHIFT | MOD_LEFT_OPT, shiftKey | optionKey },
+    };
+    struct { uint8_t hid_mod; uint16_t hid_key; UInt32 ds; } dead_keys[64];
+    size_t n_dead = 0;
+    size_t n_vk = sizeof(VK_HID_MAP) / sizeof(VK_HID_MAP[0]);
+
+    for (size_t mc = 0; mc < 4; mc++) {
+        UInt32 mod_state = (UInt32)(combos[mc].carbon_mod >> 8);
+        for (size_t i = 0; i < n_vk; i++) {
+            UInt32 ds = 0;
+            UniChar chars[8];
+            UniCharCount actual = 0;
+            OSStatus err = UCKeyTranslate(uchr, VK_HID_MAP[i].vk, (UInt16)kUCKeyActionDown,
+                                          mod_state, (UInt32)kbd_type, 0, &ds, 8, &actual, chars);
+            if (err != noErr) continue;
+            uint16_t hid = vk_to_hid(VK_HID_MAP[i].vk, kbd_type, i);
+            if (ds == 0 && actual == 1 && chars[0] == target) {
+                memset_s(chars, sizeof(chars), 0, sizeof(chars));
+                out_keys[0] = (key_ev_t){ combos[mc].hid_mod, hid };
+                *out_n = 1;
+                return 0;
+            }
+            if (ds != 0 && n_dead < 64) {
+                dead_keys[n_dead].hid_mod = combos[mc].hid_mod;
+                dead_keys[n_dead].hid_key = hid;
+                dead_keys[n_dead].ds = ds;
+                n_dead++;
+            }
+            memset_s(chars, sizeof(chars), 0, sizeof(chars));
+        }
+    }
+
+    for (size_t dk = 0; dk < n_dead; dk++) {
+        for (size_t mc = 0; mc < 4; mc++) {
+            UInt32 mod_state = (UInt32)(combos[mc].carbon_mod >> 8);
+            for (size_t i = 0; i < n_vk; i++) {
+                UInt32 ds = dead_keys[dk].ds;
+                UniChar chars[8];
+                UniCharCount actual = 0;
+                OSStatus err = UCKeyTranslate(uchr, VK_HID_MAP[i].vk, (UInt16)kUCKeyActionDown,
+                                              mod_state, (UInt32)kbd_type, 0, &ds, 8, &actual, chars);
+                if (err == noErr && (ds & 0xffff) == 0 && actual == 1 && chars[0] == target) {
+                    memset_s(chars, sizeof(chars), 0, sizeof(chars));
+                    out_keys[0] = (key_ev_t){ dead_keys[dk].hid_mod, dead_keys[dk].hid_key };
+                    out_keys[1] = (key_ev_t){ combos[mc].hid_mod, vk_to_hid(VK_HID_MAP[i].vk, kbd_type, i) };
+                    *out_n = 2;
+                    return 0;
+                }
+                memset_s(chars, sizeof(chars), 0, sizeof(chars));
+            }
+        }
+    }
+    return -1;
+}
+
+static void print_json_escaped(const char *s) {
+    putchar('"');
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { putchar('\\'); putchar((int)c); }
+        else if (c >= 0x20 && c != 0x7f) { putchar((int)c); }
+    }
+    putchar('"');
+}
+
+static int cmd_layout_info(void) {
+    char idbuf[256] = "";
+    TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
+    if (src) {
+        if (!TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData)) {
+            CFRelease(src);
+            src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+        }
+    } else {
+        src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    }
+    if (src) {
+        CFStringRef sid = (CFStringRef)TISGetInputSourceProperty(src, kTISPropertyInputSourceID);
+        if (sid && CFGetTypeID(sid) == CFStringGetTypeID()) {
+            (void)CFStringGetCString(sid, idbuf, (CFIndex)sizeof(idbuf), kCFStringEncodingUTF8);
+        }
+        CFRelease(src);
+    }
+    int caps = ((CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift) != 0) ? 1 : 0;
+    printf("{\"layout_id\": ");
+    print_json_escaped(idbuf);
+    printf(", \"caps\": %d}\n", caps);
+    fflush(stdout);
+    return 0;
+}
+
 static int encode_secret_to_keys(const char *secret, size_t slen, int clear_first, int enter,
-                                 int caps_override, key_ev_t *seq_keys, size_t *nkeys_out) {
+                                 int caps_override, const char *layout_id, uint32_t kbd_type,
+                                 key_ev_t *seq_keys, size_t *nkeys_out) {
     if (!secret || slen == 0 || slen > MAX_SECRET_LEN) return -1;
     int caps_on = (caps_override >= 0) ? caps_override
                   : ((CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift) != 0);
@@ -357,15 +578,69 @@ static int encode_secret_to_keys(const char *secret, size_t slen, int clear_firs
         seq_keys[nkeys++] = (key_ev_t){ MOD_LEFT_CMD, HID_KEY_A };
         seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_BACKSPACE };
     }
-    for (size_t i = 0; i < slen; i++) {
-        uint8_t mods = 0;
-        uint16_t key = 0;
-        if (ascii_to_hid((unsigned char)secret[i], caps_on, &mods, &key) != 0 || nkeys >= MAX_KEY_SEQ) {
+
+    CFDataRef uchr_data = NULL;
+    const UCKeyboardLayout *uchr = load_uchr_for_layout(layout_id, &uchr_data);
+    if (layout_id && layout_id[0] && strcmp(layout_id, "-") != 0 && !uchr) {
+        memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+        return -1;
+    }
+
+    if (uchr) {
+        UniChar unichars[MAX_SECRET_LEN];
+        size_t nu = 0;
+        if (utf8_to_unichars(secret, slen, unichars, MAX_SECRET_LEN, &nu) != 0) {
+            memset_s(unichars, sizeof(unichars), 0, sizeof(unichars));
             memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+            CFRelease(uchr_data);
             return -1;
         }
-        seq_keys[nkeys++] = (key_ev_t){ mods, key };
+        if (caps_on) {
+            if (nkeys + 1 > MAX_KEY_SEQ) {
+                memset_s(unichars, sizeof(unichars), 0, sizeof(unichars));
+                memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+                CFRelease(uchr_data);
+                return -1;
+            }
+            seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_CAPSLOCK };
+        }
+        for (size_t i = 0; i < nu; i++) {
+            key_ev_t pair[2];
+            size_t np = 0;
+            if (lookup_unichar_in_uchr(uchr, kbd_type ? kbd_type : 40, unichars[i], pair, &np) != 0 ||
+                nkeys + np > MAX_KEY_SEQ) {
+                memset_s(pair, sizeof(pair), 0, sizeof(pair));
+                memset_s(unichars, sizeof(unichars), 0, sizeof(unichars));
+                memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+                CFRelease(uchr_data);
+                return -1;
+            }
+            for (size_t j = 0; j < np; j++) seq_keys[nkeys++] = pair[j];
+            memset_s(pair, sizeof(pair), 0, sizeof(pair));
+        }
+        if (caps_on) {
+            if (nkeys + 1 > MAX_KEY_SEQ) {
+                memset_s(unichars, sizeof(unichars), 0, sizeof(unichars));
+                memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+                CFRelease(uchr_data);
+                return -1;
+            }
+            seq_keys[nkeys++] = (key_ev_t){ 0, HID_KEY_CAPSLOCK };
+        }
+        memset_s(unichars, sizeof(unichars), 0, sizeof(unichars));
+        CFRelease(uchr_data);
+    } else {
+        for (size_t i = 0; i < slen; i++) {
+            uint8_t mods = 0;
+            uint16_t key = 0;
+            if (ascii_to_hid((unsigned char)secret[i], caps_on, &mods, &key) != 0 || nkeys >= MAX_KEY_SEQ) {
+                memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
+                return -1;
+            }
+            seq_keys[nkeys++] = (key_ev_t){ mods, key };
+        }
     }
+
     if (enter) {
         if (nkeys >= MAX_KEY_SEQ) {
             memset_s(seq_keys, sizeof(key_ev_t) * MAX_KEY_SEQ, 0, sizeof(key_ev_t) * MAX_KEY_SEQ);
@@ -380,10 +655,25 @@ static int encode_secret_to_keys(const char *secret, size_t slen, int clear_firs
 static int emit_key_sequence(int fd, uint64_t *seq, vhid_state_t *st, const key_ev_t *seq_keys, size_t nkeys) {
     int rc = 0;
     for (size_t i = 0; i < nkeys; i++) {
-        if (send_kbd(fd, seq, seq_keys[i].mods, seq_keys[i].key) != 0) { rc = -1; break; }
-        sleep_ms(8);
-        if (send_kbd(fd, seq, 0, 0) != 0) { rc = -1; break; }
-        sleep_ms(8);
+        uint8_t m = seq_keys[i].mods;
+        uint16_t k = seq_keys[i].key;
+        if (m != 0) {
+            if (send_kbd(fd, seq, m, 0) != 0) { rc = -1; break; }
+            sleep_ms(6);
+            if (send_kbd(fd, seq, m, k) != 0) { rc = -1; break; }
+            sleep_ms(12);
+            if (send_kbd(fd, seq, m, 0) != 0) { rc = -1; break; }
+            sleep_ms(6);
+            if (send_kbd(fd, seq, 0, 0) != 0) { rc = -1; break; }
+            sleep_ms(10);
+        } else {
+            int hold_ms = (k == HID_KEY_CAPSLOCK) ? 40 : 12;
+            int gap_ms = (k == HID_KEY_CAPSLOCK) ? 40 : 10;
+            if (send_kbd(fd, seq, 0, k) != 0) { rc = -1; break; }
+            sleep_ms(hold_ms);
+            if (send_kbd(fd, seq, 0, 0) != 0) { rc = -1; break; }
+            sleep_ms(gap_ms);
+        }
     }
     if (rc == 0) {
         sleep_ms(20);
@@ -535,7 +825,7 @@ static int cmd_serve(const char *sock_path, int verify_root) {
             }
         }
 
-        char line[128];
+        char line[256];
         int rl = sbuf_readline(&sb, line, sizeof(line));
         if (rl <= 0) break;
 
@@ -544,11 +834,29 @@ static int cmd_serve(const char *sock_path, int verify_root) {
             print_status_json(fd >= 0, &st);
         } else if (strncmp(line, "TYPE ", 5) == 0) {
             int enter = 0, clear_first = 0, caps = -1;
-            unsigned int slen_u = 0;
-            char extra = '\0';
-            if (sscanf(line + 5, "%d %d %d %u %c", &enter, &clear_first, &caps, &slen_u, &extra) != 4 ||
+            unsigned int slen_u = 0, kbd_type = 40;
+            int consumed = 0;
+            char layout_id[129] = "";
+            int bad_req = 0;
+            if (sscanf(line + 5, "%d %d %d %u%n", &enter, &clear_first, &caps, &slen_u, &consumed) < 4 ||
                 (enter != 0 && enter != 1) || (clear_first != 0 && clear_first != 1) ||
                 caps < -1 || caps > 1 || slen_u < 1 || slen_u > MAX_SECRET_LEN) {
+                bad_req = 1;
+            } else {
+                const char *tail = line + 5 + consumed;
+                while (*tail == ' ') tail++;
+                if (*tail != '\0') {
+                    int kcons = 0;
+                    if (sscanf(tail, "%u%n", &kbd_type, &kcons) < 1) {
+                        bad_req = 1;
+                    } else {
+                        const char *lptr = tail + kcons;
+                        while (*lptr == ' ') lptr++;
+                        strlcpy(layout_id, lptr, sizeof(layout_id));
+                    }
+                }
+            }
+            if (bad_req) {
                 printf("{\"ok\": false, \"error\": \"invalid type request\"}\n");
                 fflush(stdout);
                 break;
@@ -563,11 +871,12 @@ static int cmd_serve(const char *sock_path, int verify_root) {
 
             key_ev_t seq_keys[MAX_KEY_SEQ];
             size_t nkeys = 0;
-            int enc_ok = encode_secret_to_keys(secret, slen, clear_first, enter, caps, seq_keys, &nkeys);
+            int enc_ok = encode_secret_to_keys(secret, slen, clear_first, enter, caps,
+                                               layout_id, kbd_type, seq_keys, &nkeys);
             memset_s(secret, sizeof(secret), 0, sizeof(secret));
             if (enc_ok != 0) {
                 memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
-                printf("{\"ok\": false, \"error\": \"unsupported non-ASCII character in secret\"}\n");
+                printf("{\"ok\": false, \"error\": \"unsupported character in secret for current keyboard layout\"}\n");
                 fflush(stdout);
                 continue;
             }
@@ -612,9 +921,11 @@ static int cmd_serve(const char *sock_path, int verify_root) {
 }
 
 int main(int argc, char **argv) {
-    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0, mode_serve = 0;
+    int mode_check = 0, mode_type = 0, mode_locked = 0, mode_secure = 0, mode_serve = 0, mode_layout = 0;
     int enter = 0, clear_first = 0, dry_run = 0;
     int caps_override = -1;
+    uint32_t kbd_type = 40;
+    const char *layout_id = NULL;
     const char *sock_path = DEFAULT_VHID_SOCK;
     int verify_root = 1;
 
@@ -622,6 +933,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--check") == 0) mode_check = 1;
         else if (strcmp(argv[i], "--serve") == 0) mode_serve = 1;
         else if (strcmp(argv[i], "--type") == 0) mode_type = 1;
+        else if (strcmp(argv[i], "--layout-info") == 0) mode_layout = 1;
         else if (strcmp(argv[i], "--is-locked") == 0) mode_locked = 1;
         else if (strcmp(argv[i], "--is-secure-input") == 0) mode_secure = 1;
         else if (strcmp(argv[i], "--enter") == 0) enter = 1;
@@ -629,7 +941,11 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--dry-run") == 0) dry_run = 1;
         else if (strcmp(argv[i], "--caps=0") == 0) caps_override = 0;
         else if (strcmp(argv[i], "--caps=1") == 0) caps_override = 1;
-        else if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
+        else if (strcmp(argv[i], "--layout") == 0 && i + 1 < argc) {
+            layout_id = argv[++i];
+        } else if (strcmp(argv[i], "--kbd-type") == 0 && i + 1 < argc) {
+            kbd_type = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
             sock_path = argv[++i];
             verify_root = (strcmp(sock_path, DEFAULT_VHID_SOCK) == 0);
         } else {
@@ -640,6 +956,7 @@ int main(int argc, char **argv) {
 
     if (mode_locked) return cmd_is_locked();
     if (mode_secure) return cmd_is_secure_input();
+    if (mode_layout) return cmd_layout_info();
     if (mode_serve) return cmd_serve(sock_path, verify_root);
 
     if (mode_check) {
@@ -680,11 +997,12 @@ int main(int argc, char **argv) {
 
     key_ev_t seq_keys[MAX_KEY_SEQ];
     size_t nkeys = 0;
-    int enc_rc = encode_secret_to_keys(secret, slen, clear_first, enter, caps_override, seq_keys, &nkeys);
+    int enc_rc = encode_secret_to_keys(secret, slen, clear_first, enter, caps_override,
+                                       layout_id, kbd_type, seq_keys, &nkeys);
     memset_s(secret, sizeof(secret), 0, sizeof(secret));
     if (enc_rc != 0) {
         memset_s(seq_keys, sizeof(seq_keys), 0, sizeof(seq_keys));
-        fprintf(stderr, "unsupported non-ASCII character in secret\n");
+        fprintf(stderr, "unsupported character in secret for current keyboard layout\n");
         return 2;
     }
 

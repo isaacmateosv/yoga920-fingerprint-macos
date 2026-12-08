@@ -665,6 +665,14 @@ class Daemon:
                 instant = bool(req.get('instant', False)) and (service == 'lockscreen')
                 press_enter = bool(req.get('press_enter', True))
                 clear_first = bool(req.get('clear_first', False))
+                raw_layout = req.get('layout_id')
+                layout_id = (raw_layout.strip()
+                             if isinstance(raw_layout, str) and re.fullmatch(r'[A-Za-z0-9._ -]{1,128}', raw_layout.strip())
+                             else None)
+                raw_caps = req.get('caps')
+                caps = (int(raw_caps)
+                        if isinstance(raw_caps, int) and not isinstance(raw_caps, bool) and raw_caps in (0, 1)
+                        else None)
                 secret_override = req.get('secret_override')
                 if secret_override is not None and (not isinstance(secret_override, str) or not secret_override or len(secret_override) > 1024):
                     raise core.FPError('invalid secret_override')
@@ -688,7 +696,8 @@ class Daemon:
                     return {'match': True, 'typed': False, 'reason': 'not_secure_input',
                             **({'finger': matched} if matched else {})}
                 secret = secret_override if secret_override is not None else self.creds.load(uid)
-                self.vhid.type_secret(secret, press_enter=press_enter, clear_first=clear_first)
+                self.vhid.type_secret(secret, press_enter=press_enter, clear_first=clear_first,
+                                      uid=uid, layout_id=layout_id, caps=caps)
                 self.record_history(uid, service, 'match', matched)
                 return {'match': True, 'typed': True, **({'finger': matched} if matched else {})}
 

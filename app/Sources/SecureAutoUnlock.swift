@@ -138,13 +138,18 @@ final class SecureAutoUnlockController: ObservableObject {
 
         let call = DaemonCall()
         activeCall = call
-        let req: [String: Any] = [
+        let kbd = KeyboardLayoutInfo.current()
+        var req: [String: Any] = [
             "op": "unlock_type",
             "service": "passwords",
             "tries": 3,
             "timeout": 20,
             "press_enter": true,
+            "caps": kbd.capsOn ? 1 : 0,
         ]
+        if let lid = kbd.layoutId, !lid.isEmpty {
+            req["layout_id"] = lid
+        }
         call.start(req, onEvent: { [weak self] ev in
             guard let self, self.isArmed else { return }
             switch ev["event"] as? String {

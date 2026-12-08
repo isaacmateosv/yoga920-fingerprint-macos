@@ -24,8 +24,8 @@ cat > "$OUT/Contents/Info.plist" <<'EOF'
   <key>CFBundleExecutable</key><string>YogaFP</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.8.3</string>
-  <key>CFBundleVersion</key><string>0.8.3</string>
+  <key>CFBundleShortVersionString</key><string>0.8.4</string>
+  <key>CFBundleVersion</key><string>0.8.4</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAppSleepDisabled</key><true/>

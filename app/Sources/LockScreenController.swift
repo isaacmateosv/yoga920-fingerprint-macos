@@ -127,7 +127,8 @@ final class LockScreenController: ObservableObject {
 
         let call = DaemonCall()
         activeCall = call
-        let req: [String: Any] = [
+        let kbd = KeyboardLayoutInfo.current()
+        var req: [String: Any] = [
             "op": "unlock_type",
             "service": "lockscreen",
             "instant": true,
@@ -135,7 +136,11 @@ final class LockScreenController: ObservableObject {
             "timeout": 20,
             "press_enter": true,
             "clear_first": clearFieldBeforeTyping,
+            "caps": kbd.capsOn ? 1 : 0,
         ]
+        if let lid = kbd.layoutId, !lid.isEmpty {
+            req["layout_id"] = lid
+        }
         call.start(req, onEvent: { [weak self] ev in
             guard let self else { return }
             if ev["event"] as? String == "matched", !Self.querySessionLocked() {

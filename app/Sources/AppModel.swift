@@ -2,6 +2,7 @@
 import SwiftUI
 import AppKit
 import ServiceManagement
+import Carbon.HIToolbox
 
 enum ActiveSheet: Identifiable, Equatable {
     case enroll(fingerName: String, isAdditional: Bool)
@@ -783,7 +784,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.3" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.4" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }
@@ -837,5 +838,22 @@ enum Updates {
                 a.runModal()
             }
         }.resume()
+    }
+}
+
+enum KeyboardLayoutInfo {
+    static func current() -> (layoutId: String?, capsOn: Bool) {
+        let capsOn = CGEventSource.flagsState(.hidSystemState).contains(.maskAlphaShift)
+        var src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        if let s = src, TISGetInputSourceProperty(s, kTISPropertyUnicodeKeyLayoutData) == nil {
+            src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+        } else if src == nil {
+            src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+        }
+        var layoutId: String? = nil
+        if let s = src, let raw = TISGetInputSourceProperty(s, kTISPropertyInputSourceID) {
+            layoutId = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        }
+        return (layoutId, capsOn)
     }
 }

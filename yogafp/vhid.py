@@ -1,6 +1,45 @@
 """Virtual HID keyboard bridge using Karabiner-DriverKit-VirtualHIDDevice (v8.9.0, protocol v7)."""
-import os, json, time, atexit, select, threading, subprocess
+import os, re, pwd, json, time, atexit, select, plistlib, threading, subprocess
 from yogafp import core
+
+_LAYOUT_RE = re.compile(r'^[A-Za-z0-9._ -]{1,128}$')
+KEYBOARDTYPE_PLIST = '/Library/Preferences/com.apple.keyboardtype.plist'
+
+
+def _vhid_kbd_type(plist_path=KEYBOARDTYPE_PLIST):
+    try:
+        with open(plist_path, 'rb') as f:
+            data = plistlib.load(f)
+        val = (data.get('keyboardtype') or {}).get('10203-5824-33')
+        if isinstance(val, int) and val > 0:
+            return val
+    except Exception:
+        pass
+    return 40
+
+
+def _hitoolbox_layout(uid=None):
+    try:
+        home = pwd.getpwuid(int(uid)).pw_dir if uid is not None else os.path.expanduser('~')
+        path = os.path.join(home, 'Library', 'Preferences', 'com.apple.HIToolbox.plist')
+        with open(path, 'rb') as f:
+            data = plistlib.load(f)
+        sources = data.get('AppleSelectedInputSources') or []
+        if isinstance(sources, list):
+            for src in sources:
+                if not isinstance(src, dict):
+                    continue
+                if src.get('InputSourceKind') not in (None, 'Keyboard Layout'):
+                    continue
+                cand = src.get('Input Source ID') or src.get('KeyboardLayout Name')
+                if isinstance(cand, str) and _LAYOUT_RE.fullmatch(cand.strip()):
+                    return cand.strip()
+        cur = data.get('AppleCurrentKeyboardLayoutInputSourceID')
+        if isinstance(cur, str) and _LAYOUT_RE.fullmatch(cur.strip()):
+            return cur.strip()
+    except Exception:
+        pass
+    return None
 
 VHID_APP = '/Applications/.Karabiner-VirtualHIDDevice-Manager.app'
 VHID_SOCK = '/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock'
@@ -90,14 +129,16 @@ class VirtualHID:
 
     def _serve_exchange(self, payload_bytes, timeout=5.0):
         with self._lock:
+            is_fresh = self._proc is None or self._proc.poll() is not None
             proc = self._ensure_proc_locked()
             if proc is None or proc.stdin is None or proc.stdout is None:
                 return None
+            eff_timeout = max(timeout, 8.0) if is_fresh else timeout
             try:
                 proc.stdin.write(payload_bytes)
                 proc.stdin.flush()
                 fd = proc.stdout.fileno()
-                deadline = time.monotonic() + timeout
+                deadline = time.monotonic() + eff_timeout
                 buf = bytearray()
                 while True:
                     rem = deadline - time.monotonic()
@@ -168,7 +209,34 @@ class VirtualHID:
     def is_ready(self):
         return bool(self.status()['vhid_ready'])
 
-    def type_secret(self, secret, press_enter=True, clear_first=False):
+    def get_layout_info(self, uid=None, fallback_layout=None, fallback_caps=None):
+        kbd_type = _vhid_kbd_type()
+        layout_id = None
+        caps = fallback_caps if fallback_caps in (0, 1) else None
+        h = self.helper()
+        if h:
+            cmd = [h, '--layout-info']
+            if os.geteuid() == 0 and uid is not None and int(uid) != 0:
+                cmd = ['/bin/launchctl', 'asuser', str(int(uid)), h, '--layout-info']
+            try:
+                r = self.runner(cmd, capture_output=True, text=True, timeout=2.0)
+                stderr = r.stderr or ''
+                if r.returncode == 0 and 'Connection Invalid' not in stderr:
+                    info = json.loads((r.stdout or '{}').strip() or '{}')
+                    lid = info.get('layout_id')
+                    if isinstance(lid, str) and _LAYOUT_RE.fullmatch(lid.strip()):
+                        layout_id = lid.strip()
+                    if info.get('caps') in (0, 1):
+                        caps = int(info['caps'])
+            except Exception:
+                pass
+        if not layout_id and isinstance(fallback_layout, str) and _LAYOUT_RE.fullmatch(fallback_layout.strip()):
+            layout_id = fallback_layout.strip()
+        if not layout_id:
+            layout_id = _hitoolbox_layout(uid) or ''
+        return layout_id, kbd_type, caps
+
+    def type_secret(self, secret, press_enter=True, clear_first=False, uid=None, layout_id=None, caps=None):
         if not isinstance(secret, str) or not secret:
             raise core.FPError('empty secret')
         h = self.helper()
@@ -178,7 +246,13 @@ class VirtualHID:
             raw = secret.encode('utf-8')
             if not (1 <= len(raw) <= 1024):
                 raise core.FPError('secret length out of range')
-            header = f'TYPE {1 if press_enter else 0} {1 if clear_first else 0} -1 {len(raw)}\n'.encode('ascii')
+            eff_layout, kbd_type, eff_caps = self.get_layout_info(
+                uid=uid, fallback_layout=layout_id, fallback_caps=caps)
+            caps_arg = -1 if eff_caps is None else (1 if eff_caps else 0)
+            if eff_layout:
+                header = f'TYPE {1 if press_enter else 0} {1 if clear_first else 0} {caps_arg} {len(raw)} {kbd_type} {eff_layout}\n'.encode('ascii')
+            else:
+                header = f'TYPE {1 if press_enter else 0} {1 if clear_first else 0} {caps_arg} {len(raw)}\n'.encode('ascii')
             payload = header + raw
             resp = self._serve_exchange(payload, timeout=15.0)
             if resp is None:
@@ -193,6 +267,10 @@ class VirtualHID:
             args.append('--enter')
         if clear_first:
             args.append('--clear-first')
+        if isinstance(layout_id, str) and _LAYOUT_RE.fullmatch(layout_id.strip()):
+            args.extend(['--layout', layout_id.strip(), '--kbd-type', str(_vhid_kbd_type())])
+        if caps in (0, 1):
+            args.append(f'--caps={int(caps)}')
         r = self.runner(args, input=secret.encode('utf-8'), capture_output=True, timeout=15.0)
         if r.returncode != 0:
             err = (r.stderr or b'').decode('utf-8', 'replace').strip()

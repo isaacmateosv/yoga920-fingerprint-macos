@@ -95,7 +95,7 @@ class MockVirtualHID:
     def is_ready(self):
         return self.ready
 
-    def type_secret(self, secret, press_enter=True, clear_first=False):
+    def type_secret(self, secret, press_enter=True, clear_first=False, uid=None, layout_id=None, caps=None):
         self.typed.append((secret, press_enter, clear_first))
         return True
 
@@ -350,6 +350,30 @@ def run():
               dr_caps.returncode == 0 and evs_caps == [[2, 4], [0, 4], [0, 30], [2, 30]])
         sec_r = _sp.run([vhid_bin, '--is-secure-input'], capture_output=True)
         check('yogafp-vhid --is-secure-input exits cleanly (0 or 1)', sec_r.returncode in (0, 1))
+        li_r = _sp.run([vhid_bin, '--layout-info'], capture_output=True)
+        li_obj = json.loads((li_r.stdout or b'{}').decode('utf-8')) if li_r.returncode == 0 else {}
+        check('yogafp-vhid --layout-info returns layout_id and caps JSON',
+              li_r.returncode == 0 and isinstance(li_obj.get('layout_id'), str) and li_obj.get('caps') in (0, 1))
+        la_r = _sp.run([vhid_bin, '--type', '--layout', 'com.apple.keylayout.LatinAmerican', '--kbd-type', '40', '--caps=0', '--dry-run'],
+                       input='@-_ñÑ'.encode('utf-8'), capture_output=True)
+        la_evs = json.loads(la_r.stdout.decode('utf-8')) if la_r.returncode == 0 else []
+        check('yogafp-vhid translates Latin American layout symbols & ñ/Ñ accurately',
+              la_r.returncode == 0 and la_evs == [[4, 20], [0, 56], [2, 56], [0, 51], [2, 51]])
+        la_dead = _sp.run([vhid_bin, '--type', '--layout', 'Latin American', '--kbd-type', '40', '--caps=0', '--dry-run'],
+                          input='á'.encode('utf-8'), capture_output=True)
+        dead_evs = json.loads(la_dead.stdout.decode('utf-8')) if la_dead.returncode == 0 else []
+        check('yogafp-vhid resolves localized layout names & 2-key dead-key accents (á)',
+              la_dead.returncode == 0 and len(dead_evs) == 2 and dead_evs[1] == [0, 4])
+        la_caps = _sp.run([vhid_bin, '--type', '--layout', 'com.apple.keylayout.LatinAmerican', '--kbd-type', '40', '--caps=1', '--dry-run'],
+                          input='aAñÑ1'.encode('utf-8'), capture_output=True)
+        lac_evs = json.loads(la_caps.stdout.decode('utf-8')) if la_caps.returncode == 0 else []
+        check('yogafp-vhid compensates Caps Lock for layout letters/ñ while preserving digits',
+              la_caps.returncode == 0 and lac_evs == [[0, 57], [0, 4], [2, 4], [0, 51], [2, 51], [0, 30], [0, 57]])
+        us_r = _sp.run([vhid_bin, '--type', '--layout', 'com.apple.keylayout.US', '--kbd-type', '40', '--caps=0', '--enter', '--dry-run'],
+                       input=all_ascii.encode('utf-8'), capture_output=True)
+        us_evs = json.loads(us_r.stdout.decode('utf-8')) if us_r.returncode == 0 else []
+        check('yogafp-vhid translates all 95 printable ASCII chars on US TIS layout + Enter',
+              us_r.returncode == 0 and len(us_evs) == 96 and us_evs[-1] == [0, 40])
         srv_r = _sp.run([vhid_bin, '--serve', '--socket', os.path.join(tmp, 'missing-vhid.sock')],
                         input=b'STATUS\nQUIT\n', capture_output=True, timeout=5.0)
         srv_st = json.loads((srv_r.stdout or b'{}').decode('utf-8').splitlines()[0]) if srv_r.returncode == 0 else {}
@@ -362,6 +386,9 @@ def run():
     open(mock_sock, 'wb').close()
     open(mock_srv, 'w').write(f'''#!{sys.executable}
 import sys, os, json
+if '--layout-info' in sys.argv:
+    sys.stdout.write(json.dumps({{"layout_id": "com.apple.keylayout.US", "caps": 0}}) + "\\n")
+    sys.exit(0)
 pid = os.getpid()
 while True:
     line = sys.stdin.buffer.readline()
@@ -372,7 +399,8 @@ while True:
         sys.stdout.write(json.dumps({{"connected": True, "driver_activated": True, "driver_connected": True, "version_mismatched": False, "keyboard_ready": True, "pid": pid}}) + "\\n")
         sys.stdout.flush()
     elif cmd.startswith('TYPE '):
-        _, ent, clr, caps, slen = cmd.split()
+        parts = cmd.split()
+        ent, clr, caps, slen = parts[1:5]
         sec = sys.stdin.buffer.read(int(slen))
         sys.stdout.write(json.dumps({{"ok": len(sec) == int(slen), "pid": pid, "len": len(sec), "enter": int(ent), "clear": int(clr)}}) + "\\n")
         sys.stdout.flush()

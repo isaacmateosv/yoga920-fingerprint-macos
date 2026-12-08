@@ -423,8 +423,8 @@ final class TouchFillController: ObservableObject {
     private var useVirtualHID = false
     private var armedSecureInput = false
 
-    private static func isPrintableASCII(_ s: String) -> Bool {
-        !s.isEmpty && s.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7e }
+    private static func isVirtualHIDCapable(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count <= 1024
     }
 
     private func updateUseVirtualHID() {
@@ -433,7 +433,7 @@ final class TouchFillController: ObservableObject {
             return
         }
         let selectedSecret = TouchFillVault.load(label: selectedLabel)
-        useVirtualHID = armedSecureInput || (!accessibilityGranted && selectedSecret.map(Self.isPrintableASCII) == true)
+        useVirtualHID = armedSecureInput || (!accessibilityGranted && selectedSecret.map(Self.isVirtualHIDCapable) == true)
     }
 
     private func armedTitle() -> String {
@@ -515,14 +515,20 @@ final class TouchFillController: ObservableObject {
                 showTransient(.failed, title: "No saved password", subtitle: "Save one in YogaFP Settings", delay: 1.6)
                 return
             }
-            req = [
+            let kbd = KeyboardLayoutInfo.current()
+            var d: [String: Any] = [
                 "op": "unlock_type",
                 "service": "touchfill",
                 "tries": 3,
                 "timeout": 15,
                 "press_enter": autoReturn,
                 "secret_override": secret,
+                "caps": kbd.capsOn ? 1 : 0,
             ]
+            if let lid = kbd.layoutId, !lid.isEmpty {
+                d["layout_id"] = lid
+            }
+            req = d
         } else {
             req = ["op": "verify", "tries": 3]
         }
