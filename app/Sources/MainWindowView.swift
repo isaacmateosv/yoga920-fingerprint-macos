@@ -22,19 +22,22 @@ struct MainWindowView: View {
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 195, ideal: 215, max: 250)
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(model.statusColor)
-                        .frame(width: 8, height: 8)
-                    Text(model.statusLine)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(model.statusColor)
+                            .frame(width: 8, height: 8)
+                        Text(model.statusLine)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.bar)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.bar)
             }
         } detail: {
             Group {
@@ -77,6 +80,124 @@ struct MainWindowView: View {
     }
 }
 
+// MARK: - Shared Card & Row Styling
+
+struct SettingsCardModifier: ViewModifier {
+    var cornerRadius: CGFloat = 12
+    var padding: CGFloat = 16
+    var tinted: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .background(
+                tinted ? AnyShapeStyle(Color.accentColor.opacity(0.08)) : AnyShapeStyle(.quaternary.opacity(0.32)),
+                in: RoundedRectangle(cornerRadius: cornerRadius)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .strokeBorder(
+                        tinted ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.20),
+                        lineWidth: 0.75
+                    )
+            )
+    }
+}
+
+extension View {
+    func settingsCard(cornerRadius: CGFloat = 12, padding: CGFloat = 16, tinted: Bool = false) -> some View {
+        modifier(SettingsCardModifier(cornerRadius: cornerRadius, padding: padding, tinted: tinted))
+    }
+
+    func settingsPaneContent() -> some View {
+        frame(maxWidth: 780, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
+struct SettingsSwitchRow: View {
+    let icon: String
+    var iconColor: Color = .accentColor
+    let title: String
+    var badge: (text: String, color: Color)? = nil
+    let subtitle: String
+    @Binding var isOn: Bool
+    var disabled: Bool = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(iconColor)
+                .frame(width: 24, height: 24, alignment: .center)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                    if let badge {
+                        StatusBadgePill(text: badge.text, color: badge.color)
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 16)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .disabled(disabled)
+        }
+    }
+}
+
+struct SettingsActionRow: View {
+    let icon: String
+    var iconColor: Color = .accentColor
+    let title: String
+    var badge: (text: String, color: Color)? = nil
+    let subtitle: String
+    let buttonTitle: String
+    var disabled: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(iconColor)
+                .frame(width: 24, height: 24, alignment: .center)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                    if let badge {
+                        StatusBadgePill(text: badge.text, color: badge.color)
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 16)
+
+            Button(action: action) {
+                Text(buttonTitle)
+                    .frame(minWidth: 70)
+            }
+            .disabled(disabled)
+        }
+    }
+}
+
 // MARK: - Overview Pane
 
 struct OverviewPane: View {
@@ -92,7 +213,7 @@ struct OverviewPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 // Hero hardware card
                 HStack(spacing: 16) {
                     Image(nsImage: NSApp.applicationIconImage)
@@ -119,8 +240,7 @@ struct OverviewPane: View {
                             .disabled(model.setupBusy)
                     }
                 }
-                .padding(18)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+                .settingsCard(cornerRadius: 14, padding: 18)
 
                 if needsOnboarding {
                     VStack(alignment: .leading, spacing: 10) {
@@ -159,8 +279,7 @@ struct OverviewPane: View {
                             model.selectedSection = .integrations
                         }
                     }
-                    .padding(16)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    .settingsCard(tinted: true)
                 }
 
                 // Embedded live sensor test pad
@@ -174,6 +293,7 @@ struct OverviewPane: View {
                         Spacer()
                         Text("Failed attempts: \(model.failedAttempts)/\(model.failMax)")
                             .font(.caption)
+                            .monospacedDigit()
                             .foregroundStyle(model.failedAttempts > 0 ? Color.orange : Color.secondary)
                     }
                     ProgressView(value: model.passwordNeeded == nil ? model.passwordWindowFraction : 0)
@@ -182,32 +302,40 @@ struct OverviewPane: View {
                         .font(.caption)
                         .foregroundStyle(model.passwordNeeded == nil ? Color.secondary : Color.orange)
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
 
-                // Quick switches
+                // Card 1: Fingerprint Integrations
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Quick Controls").font(.headline)
+                    HStack {
+                        Text("Fingerprint Integrations").font(.headline)
+                        Spacer()
+                        Button("Configure…") {
+                            model.selectedSection = .integrations
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
 
                     if seamlessReady {
-                        Toggle(isOn: Binding(
-                            get: { model.lockScreen.enabled },
-                            set: { model.lockScreen.enabled = $0 }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("macOS Lock Screen").font(.body)
-                                Text("Unlock Lock Screen via Virtual HID (AppleKeyStore-safe)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                    } else {
-                        QuickToggleRow(
+                        SettingsSwitchRow(
+                            icon: "lock.display",
                             title: "macOS Lock Screen",
+                            badge: (model.lockScreen.enabled ? "Active" : "Off",
+                                    model.lockScreen.enabled ? .green : .secondary),
+                            subtitle: "Unlock Lock Screen via Virtual HID (AppleKeyStore-safe)",
+                            isOn: Binding(
+                                get: { model.lockScreen.enabled },
+                                set: { model.lockScreen.enabled = $0 }
+                            )
+                        )
+                    } else {
+                        SettingsActionRow(
+                            icon: "lock.display",
+                            iconColor: .orange,
+                            title: "macOS Lock Screen",
+                            badge: ("Setup Needed", .orange),
                             subtitle: "Requires enrolled finger, Virtual HID driver, and Root Vault",
-                            isOn: false,
-                            customLabel: "Set Up…",
-                            disabled: false
+                            buttonTitle: "Set Up…"
                         ) {
                             model.selectedSection = .integrations
                         }
@@ -216,87 +344,104 @@ struct OverviewPane: View {
                     Divider()
 
                     if seamlessReady {
-                        Toggle(isOn: Binding(
-                            get: { model.secureAutoUnlock.enabled },
-                            set: { model.secureAutoUnlock.enabled = $0 }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Apple Passwords & System Prompts").font(.body)
-                                Text("Auto-unlock Passwords, Keychain Access & CoreAuthUI")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                    } else {
-                        QuickToggleRow(
+                        SettingsSwitchRow(
+                            icon: "key.fill",
                             title: "Apple Passwords & System Prompts",
+                            badge: (model.secureAutoUnlock.enabled ? "Active" : "Off",
+                                    model.secureAutoUnlock.enabled ? .green : .secondary),
+                            subtitle: "Auto-unlock Passwords, Keychain Access & CoreAuthUI",
+                            isOn: Binding(
+                                get: { model.secureAutoUnlock.enabled },
+                                set: { model.secureAutoUnlock.enabled = $0 }
+                            )
+                        )
+                    } else {
+                        SettingsActionRow(
+                            icon: "key.fill",
+                            iconColor: .orange,
+                            title: "Apple Passwords & System Prompts",
+                            badge: ("Setup Needed", .orange),
                             subtitle: "Requires enrolled finger, Virtual HID driver, and Root Vault",
-                            isOn: false,
-                            customLabel: "Set Up…",
-                            disabled: false
+                            buttonTitle: "Set Up…"
                         ) {
                             model.selectedSection = .integrations
                         }
                     }
 
                     Divider()
-                    QuickToggleRow(
+
+                    SettingsActionRow(
+                        icon: "checkmark.shield",
                         title: "macOS Admin Dialogs",
-                        subtitle: model.adminEnabled ? "Active for installers, App Store & System Settings" : "Off — runs a private self-check first",
-                        isOn: model.adminEnabled,
+                        badge: (model.adminEnabled ? "Active" : "Off",
+                                model.adminEnabled ? .green : .secondary),
+                        subtitle: model.adminEnabled
+                            ? "Active for installers, App Store & System Settings"
+                            : "Off — runs a private self-check first",
+                        buttonTitle: model.adminEnabled ? "Disable" : "Enable…",
                         disabled: !model.enrolled || model.setupBusy
                     ) {
                         if model.adminEnabled { model.disableAdminDialogs() } else { model.enableAdminDialogs() }
                     }
+
                     Divider()
-                    QuickToggleRow(
+
+                    SettingsActionRow(
+                        icon: "terminal",
                         title: "Terminal sudo",
-                        subtitle: model.sudoEnabled ? "Active via /etc/pam.d/sudo_local" : "Off — opens guided Terminal window",
-                        isOn: model.sudoEnabled,
+                        badge: (model.sudoEnabled ? "Active" : "Off",
+                                model.sudoEnabled ? .green : .secondary),
+                        subtitle: model.sudoEnabled
+                            ? "Active via /etc/pam.d/sudo_local"
+                            : "Off — opens guided Terminal window",
+                        buttonTitle: model.sudoEnabled ? "Disable" : "Enable…",
                         disabled: !model.enrolled || model.setupBusy
                     ) {
                         model.sudoInTerminal(model.sudoEnabled ? "disable-sudo" : "enable-sudo")
                     }
-                    Divider()
-                    Toggle(isOn: Binding(
-                        get: { model.loginItemEnabled },
-                        set: { _ in model.toggleLoginItem() }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Start YogaFP at Login").font(.body)
-                            Text("Keeps Lock Screen, Passwords & sudo panels ready after reboot")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .disabled(model.setupBusy)
-                    Divider()
-                    Toggle(isOn: $model.startInMenuBar) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Start Silently in Menu Bar").font(.body)
-                            Text("Runs in the menu bar tray at login without opening the window automatically")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    Divider()
-                    Toggle(isOn: $model.keepInMenuBar) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Keep Menu Bar Companion Running When Window Closes").font(.body)
-                            Text("Runs silently in the menu bar at ~0% CPU instead of quitting")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
+
+                // Card 2: App & Menu Bar Behavior
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("App & Menu Bar").font(.headline)
+
+                    SettingsSwitchRow(
+                        icon: "power",
+                        title: "Start YogaFP at Login",
+                        subtitle: "Keeps Lock Screen, Passwords & sudo panels ready after reboot",
+                        isOn: Binding(
+                            get: { model.loginItemEnabled },
+                            set: { _ in model.toggleLoginItem() }
+                        ),
+                        disabled: model.setupBusy
+                    )
+
+                    Divider()
+
+                    SettingsSwitchRow(
+                        icon: "menubar.rectangle",
+                        title: "Start Silently in Menu Bar",
+                        subtitle: "Runs in the menu bar tray at login without opening the window automatically",
+                        isOn: $model.startInMenuBar
+                    )
+
+                    Divider()
+
+                    SettingsSwitchRow(
+                        icon: "menubar.arrow.up.rectangle",
+                        title: "Keep Running in Menu Bar When Closed",
+                        subtitle: "Stays silent in the menu bar at ~0% CPU instead of quitting",
+                        isOn: $model.keepInMenuBar
+                    )
+                }
+                .settingsCard()
 
                 if model.setupBusy || !model.setupLog.isEmpty {
                     SetupLogBox(model: model)
                 }
             }
-            .padding(24)
+            .settingsPaneContent()
         }
     }
 }
@@ -322,35 +467,11 @@ struct OnboardingStepRow: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.green)
             } else {
-                Button(actionTitle, action: action)
-                    .controlSize(.small)
-            }
-        }
-    }
-}
-
-struct QuickToggleRow: View {
-    let title: String
-    let subtitle: String
-    let isOn: Bool
-    var customLabel: String? = nil
-    let disabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title).font(.body)
-                    if customLabel == nil {
-                        StatusBadgePill(text: isOn ? "Active" : "Off", color: isOn ? .green : .secondary)
-                    }
+                Button(action: action) {
+                    Text(actionTitle).frame(minWidth: 64)
                 }
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                .controlSize(.small)
             }
-            Spacer()
-            Button(customLabel ?? (isOn ? "Disable" : "Enable…"), action: action)
-                .disabled(disabled)
         }
     }
 }
@@ -416,8 +537,7 @@ struct FingerprintsPane: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(14)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    .settingsCard(padding: 14, tinted: true)
                 }
 
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
@@ -498,8 +618,7 @@ struct FingerprintsPane: View {
                                 .foregroundStyle(.red)
                         }
                     }
-                    .padding(14)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                    .settingsCard(padding: 14)
                 }
 
                 // Inline prompt bar for renaming an existing finger
@@ -531,11 +650,10 @@ struct FingerprintsPane: View {
                                 .foregroundStyle(.red)
                         }
                     }
-                    .padding(14)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                    .settingsCard(padding: 14)
                 }
             }
-            .padding(24)
+            .settingsPaneContent()
         }
     }
 
@@ -574,6 +692,8 @@ struct FingerCard: View {
                 Spacer()
             }
 
+            Spacer(minLength: 8)
+
             Divider()
 
             HStack(spacing: 8) {
@@ -594,9 +714,8 @@ struct FingerCard: View {
                 }
             }
         }
-        .padding(14)
+        .settingsCard(cornerRadius: 14, padding: 14)
         .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -642,8 +761,11 @@ struct IntegrationsPane: View {
                         StatusBadgePill(text: model.adminEnabled ? "Active" : "Off",
                                         color: model.adminEnabled ? .green : .secondary)
                         Spacer()
-                        Button(model.adminEnabled ? "Disable" : "Test & Enable…") {
+                        Button {
                             if model.adminEnabled { model.disableAdminDialogs() } else { model.enableAdminDialogs() }
+                        } label: {
+                            Text(model.adminEnabled ? "Disable" : "Test & Enable…")
+                                .frame(minWidth: 70)
                         }
                         .disabled(!model.enrolled || model.setupBusy)
                     }
@@ -655,8 +777,7 @@ struct IntegrationsPane: View {
                          : "Users & Groups and Privacy & Security (FileVault) remain password-only unless you save your Mac password in the Root Vault above.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
 
                 // 4. sudo card
                 VStack(alignment: .leading, spacing: 8) {
@@ -666,16 +787,18 @@ struct IntegrationsPane: View {
                         StatusBadgePill(text: model.sudoEnabled ? "Active" : "Off",
                                         color: model.sudoEnabled ? .green : .secondary)
                         Spacer()
-                        Button(model.sudoEnabled ? "Disable" : "Enable in Terminal…") {
+                        Button {
                             model.sudoInTerminal(model.sudoEnabled ? "disable-sudo" : "enable-sudo")
+                        } label: {
+                            Text(model.sudoEnabled ? "Disable" : "Enable in Terminal…")
+                                .frame(minWidth: 70)
                         }
                         .disabled(!model.enrolled || model.setupBusy)
                     }
                     Text("Uses /etc/pam.d/sudo_local (survives macOS updates). SSH sessions always require your password. macOS restricts edits to /etc/pam.d to Terminal, so enabling opens a guided Terminal window.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
 
                 // 5. On-demand Spotlight-style Touch Fill pill
                 TouchFillCard(
@@ -723,8 +846,7 @@ struct IntegrationsPane: View {
                     }
                     .padding(.top, 8)
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
                 .onAppear { syncDraft() }
                 .onChange(of: model.method) { _, _ in syncDraft() }
                 .onChange(of: model.threshold) { _, _ in syncDraft() }
@@ -740,14 +862,13 @@ struct IntegrationsPane: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(16)
-                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
 
                 if model.setupBusy || !model.setupLog.isEmpty {
                     SetupLogBox(model: model)
                 }
             }
-            .padding(24)
+            .settingsPaneContent()
         }
     }
 
@@ -791,18 +912,27 @@ struct SeamlessUnlockSetupCard: View {
             Divider()
 
             // Step 1: Virtual Keyboard Driver
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("1. Virtual Keyboard Driver")
                         .font(.subheadline.weight(.semibold))
                     StatusBadgePill(text: driverBadge.text, color: driverBadge.color)
                     Spacer()
-                    if !model.vhidInstalled || !model.vhidReady {
+                }
+                Text(model.vhidReady
+                     ? "Karabiner DriverKit Virtual HID is active (protocol v7) for Secure Input & Lock Screen."
+                     : "Installs the Apple-notarized DriverKit virtual keyboard driver required for Lock Screen & Apple Passwords.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if !model.vhidInstalled || !model.vhidReady {
+                    HStack(spacing: 8) {
                         Button(model.vhidInstalled ? "Re-run Setup…" : "Install Driver…") {
                             model.enableVirtualHID()
                         }
                         .controlSize(.small)
                         .disabled(model.setupBusy)
+
                         if model.vhidReason == "driver_not_approved" {
                             Button("Open Driver Extensions…") {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
@@ -811,32 +941,27 @@ struct SeamlessUnlockSetupCard: View {
                             }
                             .controlSize(.small)
                         }
+                        Spacer()
                     }
                 }
-                Text(model.vhidReady
-                     ? "Karabiner DriverKit Virtual HID is active (protocol v7) for Secure Input & Lock Screen."
-                     : "Installs the Apple-notarized DriverKit virtual keyboard driver required for Lock Screen & Apple Passwords.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Divider()
 
             // Step 2: Mac Account Password (Root Vault)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("2. Mac Account Password (Root Vault)")
                         .font(.subheadline.weight(.semibold))
                     StatusBadgePill(text: model.hasUnlockCred ? "Saved" : "Not Set",
                                     color: model.hasUnlockCred ? .green : .orange)
                     Spacer()
-                    if model.hasUnlockCred && model.adminEnabled {
-                        Button("Sync System Settings Panes") {
-                            model.syncAdminPanes()
-                        }
-                        .controlSize(.small)
-                        .disabled(model.setupBusy)
-                    }
+                }
+                Text("Verified against OpenDirectory and encrypted in a root-only AES-256-GCM vault (/Library/Application Support/yoga-fp/creds) with its key in System Keychain.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
                     Button(model.hasUnlockCred ? "Update Password…" : "Save Password…") {
                         draftPassword = ""
                         errorMsg = nil
@@ -844,6 +969,17 @@ struct SeamlessUnlockSetupCard: View {
                     }
                     .controlSize(.small)
                     .disabled(!model.online)
+
+                    if model.hasUnlockCred && model.adminEnabled {
+                        Button("Sync System Settings Panes") {
+                            model.syncAdminPanes()
+                        }
+                        .controlSize(.small)
+                        .disabled(model.setupBusy)
+                    }
+
+                    Spacer()
+
                     if model.hasUnlockCred {
                         Button("Clear", role: .destructive) {
                             model.clearUnlockCred()
@@ -852,13 +988,9 @@ struct SeamlessUnlockSetupCard: View {
                         .disabled(!model.online)
                     }
                 }
-                Text("Verified against OpenDirectory and encrypted in a root-only AES-256-GCM vault (/Library/Application Support/yoga-fp/creds) with its key in System Keychain.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .settingsCard()
         .sheet(isPresented: $showingSheet) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Save macOS Login Password")
@@ -945,8 +1077,7 @@ struct LockScreenCard: View {
                     .foregroundStyle(.orange)
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .settingsCard()
     }
 }
 
@@ -982,8 +1113,7 @@ struct PasswordsAutoUnlockCard: View {
                     .foregroundStyle(.orange)
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .settingsCard()
     }
 }
 
@@ -1116,8 +1246,7 @@ struct TouchFillCard: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .settingsCard()
         .onAppear { touchFill.refreshStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             touchFill.refreshStatus()
@@ -1216,25 +1345,34 @@ struct ActivityPane: View {
                 // System health grid
                 VStack(alignment: .leading, spacing: 8) {
                     Text("System Health").font(.headline)
+                        .padding(.bottom, 2)
                     HealthRow(label: "Root Daemon (yogafpd)", ok: model.online,
                               detail: model.online ? "v\(model.daemonVersion) · /var/run/yogafpd.sock (root)" : "Offline")
+                    Divider().opacity(0.5)
                     HealthRow(label: "USB Sensor (06cb:0081)", ok: model.sensorReady,
                               detail: model.sensorReady ? "Paired & ready" : (model.sensorPresent ? "Detected, initializing" : "Not detected"))
+                    Divider().opacity(0.5)
                     HealthRow(label: "Terminal sudo PAM", ok: model.sudoEnabled, detail: model.sudoEnabled ? "Enabled" : "Disabled")
+                    Divider().opacity(0.5)
                     HealthRow(label: "Admin Dialog Plugin", ok: model.adminEnabled, detail: model.adminEnabled ? "Enabled" : "Disabled")
+                    Divider().opacity(0.5)
                     HealthRow(label: "Root Unlock Vault", ok: model.hasUnlockCred, detail: model.hasUnlockCred ? "Saved (OD-verified)" : "Not set")
+                    Divider().opacity(0.5)
                     HealthRow(label: "Virtual HID Driver", ok: model.vhidReady, detail: model.vhidReady ? "Active (protocol v7)" : model.vhidReason)
+                    Divider().opacity(0.5)
                     HealthRow(label: "Passwords Auto-Unlock", ok: model.secureAutoUnlock.enabled && model.vhidReady && model.hasUnlockCred,
                               detail: !model.secureAutoUnlock.enabled ? "Off" : ((model.vhidReady && model.hasUnlockCred) ? "Active" : "Setup needed"))
+                    Divider().opacity(0.5)
                     HealthRow(label: "Lock Screen Unlock", ok: model.lockScreen.enabled && model.vhidReady && model.hasUnlockCred,
                               detail: !model.lockScreen.enabled ? "Off" : ((model.vhidReady && model.hasUnlockCred) ? "Active (AKS-safe)" : "Setup needed"))
+                    Divider().opacity(0.5)
                     HealthRow(label: "Active Keyboard Layout", ok: true,
                               detail: KeyboardLayoutInfo.current().layoutId ?? "System Default")
+                    Divider().opacity(0.5)
                     HealthRow(label: "Security Hardening", ok: true,
                               detail: "Hardened Runtime · Apple Target Guard")
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
 
                 // Recent activity log (in memory only)
                 VStack(alignment: .leading, spacing: 10) {
@@ -1264,8 +1402,7 @@ struct ActivityPane: View {
                         }
                     }
                 }
-                .padding(16)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .settingsCard()
 
                 HStack {
                     Text("YogaFP \(Updates.current) · MIT License · Created by isaacmateosv")
@@ -1275,7 +1412,7 @@ struct ActivityPane: View {
                         .buttonStyle(.link)
                 }
             }
-            .padding(24)
+            .settingsPaneContent()
         }
     }
 }
@@ -1290,8 +1427,13 @@ struct HealthRow: View {
             Image(systemName: ok ? "checkmark.circle.fill" : "minus.circle.fill")
                 .foregroundStyle(ok ? Color.green : Color.secondary)
             Text(label).font(.subheadline)
-            Spacer()
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 16)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 }

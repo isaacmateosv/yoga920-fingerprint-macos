@@ -107,15 +107,22 @@ struct LiveTouchPad: View {
             Spacer()
 
             if model.testPhase == .working {
-                Button("Stop") { model.cancelOperation() }
+                Button {
+                    model.cancelOperation()
+                } label: {
+                    Text("Stop").frame(minWidth: 88)
+                }
             } else {
-                Button("Test Sensor") { model.runInlineTest() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.online || !model.sensorReady || !model.enrolled)
+                Button {
+                    model.runInlineTest()
+                } label: {
+                    Text("Test Sensor").frame(minWidth: 88)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.online || !model.sensorReady || !model.enrolled)
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .settingsCard()
     }
 
     private var ringColor: Color {
