@@ -1,6 +1,7 @@
 // YogaFPApp.swift — Regular macOS app with dynamic Dock/menu-bar companion lifecycle.
 import SwiftUI
 import AppKit
+import Carbon.HIToolbox
 import Darwin
 
 @MainActor
@@ -50,18 +51,34 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
     private var didInitialLaunchOpen = false
+    private var shouldOpenOnInitialAttach = false
+
+    private func isLaunchedAsLoginItem() -> Bool {
+        guard let ev = NSAppleEventManager.shared().currentAppleEvent,
+              let prop = ev.paramDescriptor(forKeyword: keyAEPropData) else {
+            return false
+        }
+        return prop.enumCodeValue == keyAELaunchedAsLogInItem
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Never die on SIGPIPE if yogafpd restarts mid-request.
         signal(SIGPIPE, SIG_IGN)
-        let startHidden = CommandLine.arguments.contains("--background")
-        if startHidden {
-            didInitialLaunchOpen = true
-            Task { @MainActor in NSApp.setActivationPolicy(.accessory) }
-        } else {
+        let args = CommandLine.arguments
+        let forceOpen = args.contains("--open")
+        let forceBackground = args.contains("--background")
+        let loginLaunch = isLaunchedAsLoginItem()
+        let startSilent = UserDefaults.standard.object(forKey: "startInMenuBar") == nil
+            || UserDefaults.standard.bool(forKey: "startInMenuBar")
+
+        shouldOpenOnInitialAttach = forceOpen || (!forceBackground && !loginLaunch && !startSilent)
+        if shouldOpenOnInitialAttach {
             Task { @MainActor in
                 self.openInitialWindowIfNeeded()
             }
+        } else {
+            didInitialLaunchOpen = true
+            Task { @MainActor in NSApp.setActivationPolicy(.accessory) }
         }
     }
 
@@ -71,11 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor private func openInitialWindowIfNeeded() {
-        guard !didInitialLaunchOpen, let m = model else { return }
+        guard !didInitialLaunchOpen, shouldOpenOnInitialAttach, let m = model else { return }
         didInitialLaunchOpen = true
-        if !CommandLine.arguments.contains("--background") {
-            MainWindowController.shared.open(model: m)
-        }
+        MainWindowController.shared.open(model: m)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

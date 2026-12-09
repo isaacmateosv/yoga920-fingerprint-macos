@@ -271,6 +271,15 @@ struct OverviewPane: View {
                     .toggleStyle(.switch)
                     .disabled(model.setupBusy)
                     Divider()
+                    Toggle(isOn: $model.startInMenuBar) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Start Silently in Menu Bar").font(.body)
+                            Text("Runs in the menu bar tray at login without opening the window automatically")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    Divider()
                     Toggle(isOn: $model.keepInMenuBar) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Keep Menu Bar Companion Running When Window Closes").font(.body)

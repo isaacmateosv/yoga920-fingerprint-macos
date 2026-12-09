@@ -289,15 +289,19 @@ EOF
   "$BIN" setup || warn "sensor setup reported a problem; see /var/log/yogafpd.log"
   echo
   local who="${SUDO_USER:-}"; [[ -z "$who" || "$who" == root ]] && who="$(console_user)"
+  local enrolled_ok=0
   if [[ -n "$who" ]] && sudo -u "$who" "$BIN" status 2>/dev/null | grep -q '"enrolled": true'; then
+    enrolled_ok=1
     say "Your fingerprint enrollment was kept."
   else
-    say "Next: open YogaFP's Setup Assistant (menu bar) to enroll your finger and turn on sudo / admin dialogs."
+    say "Next: click YogaFP in your menu bar to enroll your finger and turn on sudo / Lock Screen / Passwords."
   fi
   if [[ -d "$APP" && -n "$who" ]]; then
-    launchctl asuser "$(id -u "$who")" sudo -u "$who" open "$APP" 2>/dev/null || true
+    local app_arg="--open"
+    [[ "$enrolled_ok" -eq 1 ]] && app_arg="--background"
+    launchctl asuser "$(id -u "$who")" sudo -u "$who" open "$APP" --args "$app_arg" 2>/dev/null || true
   fi
-  [[ -d "$APP" ]] && say "Menu bar app: $APP (Setup Assistant can also make it start at login)"
+  [[ -d "$APP" ]] && say "Menu bar app: $APP (runs silently in the menu bar tray at login)"
 }
 
 cmd_enable_sudo() {

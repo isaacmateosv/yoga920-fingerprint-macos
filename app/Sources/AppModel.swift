@@ -52,6 +52,9 @@ final class AppModel: ObservableObject {
     @Published var vhidReady = false
     @Published var vhidReason = "not_installed"
     @Published var loginItemEnabled = false
+    @Published var startInMenuBar: Bool {
+        didSet { UserDefaults.standard.set(startInMenuBar, forKey: "startInMenuBar") }
+    }
     @Published var keepInMenuBar: Bool {
         didSet { UserDefaults.standard.set(keepInMenuBar, forKey: "keepInMenuBar") }
     }
@@ -99,6 +102,10 @@ final class AppModel: ObservableObject {
     private var authActivity: NSObjectProtocol?
 
     init() {
+        if UserDefaults.standard.object(forKey: "startInMenuBar") == nil {
+            UserDefaults.standard.set(true, forKey: "startInMenuBar")
+        }
+        self.startInMenuBar = UserDefaults.standard.bool(forKey: "startInMenuBar")
         if UserDefaults.standard.object(forKey: "keepInMenuBar") == nil {
             UserDefaults.standard.set(true, forKey: "keepInMenuBar")
         }
@@ -787,7 +794,7 @@ final class AppModel: ObservableObject {
 }
 
 enum Updates {
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.0" }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.1" }
 
     static func newer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }
